@@ -139,7 +139,7 @@ const eclipseLight=/*glsl*/`
   }
 `
 
-export function lightMaterials(model:T.Group, field:T.Data3DTexture,moving=false,weather?:ReturnType<typeof ageMaps>) {
+export function lightMaterials(model:T.Group, field:T.Data3DTexture,moving=false,weather?:Awaited<ReturnType<typeof ageMaps>>) {
   const uniforms={
     gridMin:{value:origin},gridSize:{value:cells},spacing:{value:pitch},field:{value:field},
     abrasions:{value:scuffMap()},aggregate:{value:surface('asphalt_02')},

@@ -177,7 +177,7 @@ async function bake() {
   ])
   sky.wrapS=T.RepeatWrapping
   const raw=await buildModel()
-  const model=future?futureModel(raw):batchScene(raw)
+  const model=await (future?futureModel(raw):batchScene(raw))
   const {bvh,paint}=geometryOf(model,future)
   const dir=new Float32Array(rays*4)
   for(let i=0;i<rays;i++){

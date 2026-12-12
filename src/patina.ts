@@ -2,10 +2,12 @@ import * as T from 'three'
 import { random } from './parts'
 import { surface } from './surface'
 import { bankTexture } from './waterline'
+import { waveTexture } from './ripples'
+import { yieldPage } from './startup'
 
 // A seamless breakup field. Branching cracks and the broad lower-frequency
 // weather pattern use different scales so consecutive slabs age differently.
-function decayMap(){
+async function decayMap(){
   const n=1024,rng=random(101027)
   const canvas=document.createElement('canvas')
   canvas.width=canvas.height=n
@@ -26,6 +28,7 @@ function decayMap(){
   const lerp=T.MathUtils.lerp
   const sum=new Float32Array(n*n)
   for(let j=0;j<8;j++){
+    if(j%2===0)await yieldPage()
     const k=4<<j,step=n/k
     const field=Float32Array.from({length:k*k},()=>rng()-.5)
     const weight=158*Math.pow(.694,j)
@@ -56,10 +59,12 @@ function decayMap(){
 }
 
 export const breeze={value:0}
-export function ageMaps(){
+// Generate the procedural fields while the compressed surfaces are in flight.
+export async function ageMaps(surfaces:Promise<void>){
+  const [erosion,bank,waves]=await Promise.all([decayMap(),bankTexture(),waveTexture(),surfaces])
   return {
-    erosion:{value:decayMap()},oxide:{value:surface('rusty_metal_04')},
-    moss:{value:surface('concrete_moss')},litter:{value:surface('forest_floor')},bank:{value:bankTexture()},breeze
+    erosion:{value:erosion},bank:{value:bank},waves:{value:waves},breeze,
+    oxide:{value:surface('rusty_metal_04')},moss:{value:surface('concrete_moss')},litter:{value:surface('forest_floor')}
   }
 }
 

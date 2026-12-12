@@ -166,11 +166,11 @@ function noseEnd(g:T.Group,lead:boolean,art:ReturnType<typeof screens>) {
   }
 }
 
-export function passingTrain(scene:T.Scene,probes:T.Data3DTexture) {
+export async function passingTrain(scene:T.Scene,probes:T.Data3DTexture) {
   const root=new T.Group()
   const art=screens()
   for(let i=0;i<count;i++)carriage(group(root,0,0,-10-i*20),i,art)
-  const cars=batchScene(root)
+  const cars=await batchScene(root)
   scene.add(cars)
   cars.traverse(o=>{
     if(o instanceof T.Mesh) {

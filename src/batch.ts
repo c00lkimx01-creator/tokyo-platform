@@ -1,11 +1,12 @@
 import * as T from 'three'
+import { yieldPage } from './startup'
 
 type StaticMesh=T.Mesh<T.BufferGeometry,T.Material>
 type Batch={ meshes: StaticMesh[], material:T.Material, tint:boolean }
 
 // Untextured paint carries its two surface parameters in the unused UV slot.
 // Consolidate materials without quantizing across the original BRDF buckets.
-function combine(batch:Batch) {
+async function combine(batch:Batch) {
   const {meshes,material,tint}=batch
   let vertices=0,indices=0
   for(const {geometry:g} of meshes){
@@ -18,8 +19,14 @@ function combine(batch:Batch) {
   const colors=tint?new Uint16Array(vertices*3):material.vertexColors?new Float32Array(vertices*3):null
   const index=vertices>65535?new Uint32Array(indices):new Uint16Array(indices)
   const v=new T.Vector3(), nm=new T.Matrix3()
-  let base=0,offset=0
+  let base=0,offset=0,nextPause=100000
   for(const {geometry:g,matrixWorld:m,material:source} of meshes){
+    // The painted station alone contains over a million vertices. Split
+    // CPU work between source meshes, keeping the same final draw call.
+    if(base>=nextPause){
+      await yieldPage()
+      nextPause=base+100000
+    }
     if (!g.attributes.normal)g.computeVertexNormals()
     const {position:p,normal:n,uv:st,color:c}=g.attributes
     const {color,roughness,metalness}=source as T.MeshStandardMaterial
@@ -69,7 +76,7 @@ function combine(batch:Batch) {
   return new T.Mesh(geo,material)
 }
 
-export function batchScene(root:T.Group) {
+export async function batchScene(root:T.Group) {
   const batches=new Map<string,Batch>()
   const world=new T.Group()
   root.updateMatrixWorld(true)
@@ -93,7 +100,15 @@ export function batchScene(root:T.Group) {
     }
     batches.get(key)!.meshes.push(o as StaticMesh)
   })
-  for (const batch of batches.values()) world.add(combine(batch))
+  await yieldPage()
+  let last=performance.now()
+  for(const batch of batches.values()){
+    world.add(await combine(batch))
+    if(performance.now()-last>16){
+      await yieldPage()
+      last=performance.now()
+    }
+  }
   world.traverse(o=>{
     if (!(o instanceof T.Mesh))return
     o.castShadow=!o.material.transparent

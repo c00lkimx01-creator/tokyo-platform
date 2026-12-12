@@ -58,7 +58,7 @@ export function walker(canvas: HTMLCanvasElement, camera:T.PerspectiveCamera) {
   window.addEventListener('blur',()=>{clear();audio.pause()})
   window.addEventListener('focus',()=>{if(transit.running)audio.start()})
   canvas.addEventListener('pointerdown',event=>{
-    if(event.button!==0)return
+    if(event.button!==0||!document.body.classList.contains('ready'))return
     dragging=true
     begin()
     canvas.focus()
@@ -78,7 +78,7 @@ export function walker(canvas: HTMLCanvasElement, camera:T.PerspectiveCamera) {
   }
   document.querySelector('#cross')!.addEventListener('click',cross)
   window.addEventListener('keydown',e=>{
-    if(e.metaKey||e.ctrlKey||e.altKey||e.repeat)return
+    if(e.metaKey||e.ctrlKey||e.altKey||e.repeat||!document.body.classList.contains('ready'))return
     if(e.code==='KeyH'){document.body.classList.toggle('help'); return}
     if(e.code==='KeyM'){audio.toggle(); return}
     if(e.code==='KeyT'){e.preventDefault();cross();return}

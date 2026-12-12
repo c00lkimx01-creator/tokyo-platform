@@ -5,7 +5,7 @@ import { transit, reveal, collapse } from './transit'
 import { timeFront } from './chronology'
 import { reflectionView, shallows } from './water'
 import { ripples } from './waterline'
-import { waveTexture } from './ripples'
+import { gpuReady, uploadCanvases } from './startup'
 
 const vertexShader=`
   varying vec2 st;
@@ -228,7 +228,8 @@ function makeTarget(depthBuffer=false,alpha=false) {
 }
 
 type World={scene:T.Scene,sun:T.DirectionalLight}
-export function optics(renderer:T.WebGLRenderer, camera:T.PerspectiveCamera, current:World, future:World, weather:{erosion:T.IUniform,bank:T.IUniform}) {
+export function optics(renderer:T.WebGLRenderer, camera:T.PerspectiveCamera, current:World, future:World,
+                       weather:{erosion:T.IUniform,bank:T.IUniform,waves:T.IUniform}) {
   const frame=makeTarget(true)
   // Floating-point depth keeps centimetre-scale detail on the far skyline.
   frame.depthTexture=new T.DepthTexture(1,1,T.FloatType)
@@ -256,7 +257,7 @@ export function optics(renderer:T.WebGLRenderer, camera:T.PerspectiveCamera, cur
   const flooded=makeTarget(false,true)
   const water=quad(reconstruct+contactGLSL+shallows,{
     ...common,shadowTex,worldToSun,time:settings.time,erosion:weather.erosion,bank:weather.bank,
-    waves:{value:waveTexture()},steps:{value:ripples},px:{value:px},
+    waves:weather.waves,steps:{value:ripples},px:{value:px},
     trackMirror:{value:reflected.track.texture},puddleMirror:{value:reflected.puddle.texture},dry:{value:frame.texture}
   })
   const sceneHDR={value:frame.texture}
@@ -315,12 +316,39 @@ export function optics(renderer:T.WebGLRenderer, camera:T.PerspectiveCamera, cur
       rays.setSize(Math.ceil(width/2),Math.ceil(height/2))
       blur.forEach((rt,i)=>rt.setSize(Math.max(1,width>>(i+1)),Math.max(1,height>>(i+1))))
     },
-    draw(t:number,motion:number,warmup=false){
+    async prepare(progress:(step:number)=>void){
+      // Programs depend on the output colour space. Compile the HDR passes
+      // against a linear target, and the two screen passes against the canvas.
+      const passes=new T.Scene()
+      // Match the position/UV attributes of FullScreenQuad for the program cache.
+      const geometry=new T.PlaneGeometry().deleteAttribute('normal')
+      for(const pass of [volume,blurQuad,water,film])passes.add(new T.Mesh(geometry,pass.material))
+      renderer.setRenderTarget(frame)
+      const pending=[renderer.compileAsync(current.scene,camera),renderer.compileAsync(future.scene,camera),
+        renderer.compileAsync(passes,camera)]
+      renderer.setRenderTarget(null)
+      passes.clear()
+      for(const pass of [film,crossing])passes.add(new T.Mesh(geometry,pass.material))
+      await Promise.all([...pending,renderer.compileAsync(passes,camera),uploadCanvases(renderer,current.scene)])
+      geometry.dispose()
+      progress(1)
+      renderWorld(current,present)
+      await gpuReady(renderer)
+      progress(2)
+      renderWorld(future,ruins)
+      await gpuReady(renderer)
+      progress(3)
+      renderer.setRenderTarget(null)
+      crossing.render(renderer)
+      previous.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse)
+      await gpuReady(renderer)
+    },
+    draw(t:number,motion:number){
       settings.delta.value=t-settings.time.value
       settings.time.value=t
       settings.motion.value=motion
       const age=transit.age.value
-      if(!warmup && (age===0||age===1)) renderWorld(age===0?current:future,null)
+      if(age===0||age===1) renderWorld(age===0?current:future,null)
       else{
         renderWorld(current,present)
         renderWorld(future,ruins)

@@ -19,6 +19,7 @@ import { riverGrass } from './rivergrass'
 import { shoals } from './fish'
 import { transit } from './transit'
 import { suspendedDebris } from './lift'
+import { yieldPage } from './startup'
 
 const startInFuture=new URLSearchParams(location.search).get('year')==='2126'
 const ui=stationUI(startInFuture)
@@ -34,20 +35,44 @@ async function boot() {
     throw new StartupError('webgl', '', error)
   }
   if(!renderer.extensions.has('EXT_color_buffer_float'))throw new StartupError('hdr')
+  // A lost WebGL context can leave a pending shader query unanswered.
+  let lost=false
+  const onLost=()=>{
+    lost=true
+    ui.fail(new StartupError('lost'))
+  }
+  canvas.addEventListener('webglcontextlost',onLost)
   renderer.debug.onShaderError=(gl,program,vs,fs)=>{
     const log=[gl.getProgramInfoLog(program),gl.getShaderInfoLog(vs),gl.getShaderInfoLog(fs)].join('\n')
     throw Error('Shader error: '+log)
   }
   checkTextureSupport(renderer)
-  const [sky,summer,probes,afterlight]=await Promise.all([
-    readTexture('sunrise'),readTexture('summer'),loadProbes(),loadProbes(true),loadSurfaces(readTexture)
+  ui.progress(2)
+  let loaded=0
+  function loadedAsset<A extends T.Texture>(asset:A){
+    loaded++
+    ui.progress(2+2*loaded)
+    return asset
+  }
+  const texture=(name:string)=>readTexture(name).then(loadedAsset)
+  const [sky,summer,probes,afterlight,weather]=await Promise.all([
+    texture('sunrise'),texture('summer'),loadProbes().then(loadedAsset),loadProbes(true).then(loadedAsset),
+    ageMaps(loadSurfaces(texture))
   ])
-  const weather=ageMaps()
+  ui.progress(39)
+  await yieldPage()
   const raw=await buildModel()
-  const model=batchScene(raw)
-  const ruins=futureModel(raw)
+  ui.progress(45)
+  await yieldPage()
+  const model=await batchScene(raw)
+  ui.progress(48)
+  await yieldPage()
+  const ruins=await futureModel(raw)
+  ui.progress(55)
+  await yieldPage()
   pondPlants(ruins)
-  riverGrass(ruins)
+  await yieldPage()
+  await riverGrass(ruins)
   const fish=shoals(ruins)
   fish(0)
   const leaves=windfall(ruins)
@@ -57,12 +82,22 @@ async function boot() {
   scene.add(model)
   const later=new T.Scene()
   later.add(ruins)
-  const sun=illuminate(scene,renderer,sky,sectionStation(model))
-  const futureSun=illuminate(later,renderer,summer,sectionStation(ruins),true)
-  const train=passingTrain(scene,probes)
+  ui.progress(58)
+  await yieldPage()
+  const filter=new T.PMREMGenerator(renderer)
+  const sun=await illuminate(scene,renderer,sky,await sectionStation(model),filter,i=>ui.progress(62+4*i))
+  ui.progress(72)
+  await yieldPage()
+  const futureSun=await illuminate(later,renderer,summer,await sectionStation(ruins),filter,i=>ui.progress(76+4*i),true)
+  filter.dispose()
+  ui.progress(86)
+  await yieldPage()
+  const train=await passingTrain(scene,probes)
   const particles=dust(scene,sun)
   const pollen=dust(later,futureSun)
   const lift=suspendedDebris(scene)
+  ui.progress(88)
+  await yieldPage()
   const film=optics(renderer,camera,{scene,sun},{scene:later,sun:futureSun},weather)
   const walk=walker(canvas,camera)
   if(startInFuture){
@@ -75,11 +110,16 @@ async function boot() {
     camera.updateProjectionMatrix()
     film.resize(innerWidth,innerHeight)
   }
+  const width=innerWidth,height=innerHeight,dpr=devicePixelRatio
   layout()
   // Compile both sets of shaders and allocate the transition targets before
   // the first crossing, while the loading sign still covers the canvas.
   walk(0,0)
-  film.draw(0,0,true)
+  ui.progress(90)
+  await film.prepare(i=>ui.progress(91+2*i))
+  canvas.removeEventListener('webglcontextlost',onLost)
+  if(lost)return
+  if(width!==innerWidth||height!==innerHeight||dpr!==devicePixelRatio)layout()
   window.addEventListener('resize',layout)
   let prev=performance.now(),elapsed=0,dustTime=0
   function frame(now:number) {
@@ -109,6 +149,7 @@ async function boot() {
     requestAnimationFrame(frame)
   }
   frame(prev)
+  ui.progress(100)
   document.body.classList.add('ready')
 }
 boot().catch(error=>{

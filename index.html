@@ -30,8 +30,7 @@
     .sign strong:lang(en){letter-spacing:.035em}
     .sign small{font:600 12px Arial;letter-spacing:.12em;text-align:left;color:#d0d1cf}
     .line{grid-column:1/-1;height:3px;background:#424443;overflow:hidden}
-    .line:after{content:'';display:block;width:93%;height:100%;background:#f68334;animation:rail 3.7s cubic-bezier(.2,.65,.18,1)}
-    @keyframes rail{from{width:1%}}
+    .line:after{content:'';display:block;height:100%;background:#f68334;transform-origin:left;transform:scaleX(var(--progress,0));transition:transform .24s ease-out}
     #status{grid-column:1/-1;letter-spacing:.18em;font:500 12px Arial,sans-serif;color:#c8cbc8}
     #loading.failed .line:after{display:none}
     #loading.failed #status{max-width:360px;letter-spacing:.02em;font-size:14px;line-height:1.55;overflow-wrap:anywhere}
@@ -59,7 +58,7 @@
   <div id="loading">
     <div class="sign">
       <span class="badge">JC<b>07</b></span><strong lang="ja">高円寺</strong><strong lang="en">Kōenji</strong><small>17:24</small>
-      <div class="line"></div>
+      <div class="line" role="progressbar" aria-labelledby="status" aria-valuenow="0"></div>
       <div id="status" role="status"><span lang="ja">東京　/　読み込み中…</span><span lang="en">TOKYO　/　LOADING…</span></div>
     </div>
   </div>

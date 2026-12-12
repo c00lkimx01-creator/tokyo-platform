@@ -3,6 +3,7 @@ import { random, rod } from './parts'
 import { foliageMaterial } from './leafAtlas'
 import { detritus } from './rubble'
 import { trackLevel, waterMargin } from './waterline'
+import { yieldPage } from './startup'
 
 const V=T.Vector3
 const tau=2*Math.PI
@@ -53,7 +54,7 @@ function leaves(root:T.Group,rng:()=>number){
   }}
 }
 
-export function reclaim(root:T.Group){
+export async function reclaim(root:T.Group){
   const rng=random(832177)
   const range=(a:number,b:number)=>a+(b-a)*rng()
   const {blade,finish}=leaves(root,rng)
@@ -120,6 +121,7 @@ export function reclaim(root:T.Group){
         for(let k=0;k<5;k++)crown(p.x,p.y-.03,p.z+range(-.22,.22),range(.12,.38))
       })
     }
+    await yieldPage()
     for(let i=0;i<1620;i++){
       const z=range(-54,54),x=side*range(3.51,4.21)
       const pond=waterMargin(x,z)
@@ -137,6 +139,7 @@ export function reclaim(root:T.Group){
       spray(x,trackLevel-.1,z,h+.12)
       if(i%6===0)crown(x,trackLevel-.082,z,Math.min(.91,h*.94))
     }
+    await yieldPage()
     for(let i=0;i<390;i++){
       const x=range(-15.4,-8.55),z=range(-53,53)
       const patch=.45+.29*sin(z*1.14+cos(x*1.89))+.21*cos(x*2.62-z*.42)
@@ -157,6 +160,7 @@ export function reclaim(root:T.Group){
       for(let k=0;k<6;k++)spray(x+.07*k,0,z+range(-.031,.031),range(.06,.21))
     }
   }
+  await yieldPage()
   for(const z of [-7.25,-12.25,-17.25,-27.25,-32.25,-38,-43]){
     curtain(-4.53,2.4,z,1.43,2.26,16)
     for(let j=0;j<17;j++)crown(range(-5.9,-4.63),2.41,z+range(-1.52,1.52),range(.23,.73))
@@ -172,6 +176,7 @@ export function reclaim(root:T.Group){
     if(i%5===0)crown(x,0,z,h*1.12,i%4===0)
   }
   // Column-climbing stems and roots erupting from the joints of the paving.
+  await yieldPage()
   for(let z=-48;z<=48;z+=8){
     if(z===-16)continue
     for(let j=0;j<6;j++){
@@ -215,6 +220,8 @@ export function reclaim(root:T.Group){
     }
     crown(x,0,z,h,i%2===0)
   }
+  await yieldPage()
   finish()
+  await yieldPage()
   detritus(root)
 }

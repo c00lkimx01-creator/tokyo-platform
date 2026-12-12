@@ -10,27 +10,35 @@ import { afterStation } from './afterStation'
 import { afterRails } from './afterRails'
 import { damageRoof } from './roofDecay'
 import { reclaim } from './overgrowth'
+import { yieldPage } from './startup'
 
 export async function buildModel() {
   const raw=new T.Group()
-  const station=buildStation(raw,opposite(raw))
+  const local=opposite(raw)
+  await yieldPage()
   buildDeck(raw)
   buildCanopy(raw)
+  await yieldPage()
   buildRails(raw)
-  buildCity(raw)
-  await station
+  await yieldPage()
+  await buildCity(raw)
+  await buildStation(raw,local)
   return raw
 }
 
 // Freeze the present geometry first. The ruined version can then break and
 // reposition whole assemblies while retaining exactly the same walking space.
-export function futureModel(raw:T.Group) {
+export async function futureModel(raw:T.Group) {
   damageRoof(raw)
   afterStation(raw)
+  await yieldPage()
   afterRails(raw)
+  await yieldPage()
   afterCity(raw)
-  reclaim(raw)
-  const model=batchScene(raw)
+  await yieldPage()
+  await reclaim(raw)
+  await yieldPage()
+  const model=await batchScene(raw)
   const materials=new Map<T.MeshStandardMaterial,T.MeshStandardMaterial>()
   model.traverse(o=>{
     if(!(o instanceof T.Mesh) || !(o.material instanceof T.MeshStandardMaterial)) return

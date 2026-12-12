@@ -1,5 +1,6 @@
 import * as T from 'three'
 import { random } from './parts'
+import { yieldPage } from './startup'
 
 // Flexible leaves of pondweed growing between the sleepers. Bend the tips
 // along the track, keep the root end tucked below the uneven ballast.
@@ -10,7 +11,7 @@ export const current=/*glsl*/`
   transformed.z+=.046*t*cos(phase*.75);
 `
 
-export function riverGrass(root:T.Group){
+export async function riverGrass(root:T.Group){
   const rng=random(401238)
   const range=(a:number,b:number)=>a+rng()*(b-a)
   const {sin,cos,PI}=Math
@@ -52,6 +53,7 @@ export function riverGrass(root:T.Group){
   }
 
   for(const side of [-1,1]){
+    if(side===1)await yieldPage()
     for(let j=0;j<196;j++){
       const z=range(-57,57)
       if(side<0 && z< -2.5)continue
@@ -71,6 +73,7 @@ export function riverGrass(root:T.Group){
       for(let i=0;i<4;i++)clump(side*(x+range(-.105,.105)),z+range(-.087,.087),h*range(.58,1))
     }
   }
+  await yieldPage()
   const g=new T.BufferGeometry()
   g.setAttribute('position',new T.Float32BufferAttribute(p,3))
   g.setAttribute('uv',new T.Float32BufferAttribute(uv,2))

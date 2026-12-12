@@ -39,7 +39,9 @@ export function paving(parent:T.Object3D, mat:T.Material, x:number, z:number,
 }
 
 // Long skid arcs, dragged luggage, old tape marks, oily footprints and dark aggregate.
+let scuffs:T.CanvasTexture
 export function scuffMap() {
+  if(scuffs)return scuffs
   const c=document.createElement('canvas')
   const n=c.width=c.height=2048
   const draw=c.getContext('2d')!
@@ -70,5 +72,6 @@ export function scuffMap() {
   const tex=new T.CanvasTexture(c)
   tex.wrapS=tex.wrapT=T.RepeatWrapping
   tex.anisotropy=8
-  return tex
+  scuffs=tex
+  return scuffs
 }

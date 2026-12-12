@@ -5,7 +5,7 @@ import {mkdir,writeFile} from 'node:fs/promises'
 
 const dir='.cache/'+(process.argv[2]||'profile')
 const plugin={name:'measure',enforce:'pre',transform(src,id){
-  if(id.endsWith('/src/main.ts'))return src.replace(/^(  const (?:weather|raw|model|ruins|sun|futureSun|train|film|walk)=.+)$/gm,(_,line)=>
+  if(id.endsWith('/src/main.ts'))return src.replace(/^(  const (?:raw|model|ruins|sun|futureSun|train|film|walk)=.+)$/gm,(_,line)=>
     "  performance.mark('"+line.split('=')[0].trim().slice(6)+"')\n"+line).replace('frame(prev)',
     'window.bench={camera,film,renderer,scene,later,transit,train,pollen,leaves,fish,breeze,particles,lift};frame(prev)')
     .replaceAll('requestAnimationFrame(frame)','void 0')
@@ -23,17 +23,31 @@ try{
   await server.listen()
   browser=await chromium.launch({channel:'chrome',headless:true,args:['--enable-gpu','--enable-webgl-developer-extensions']})
   const page=await browser.newPage({viewport:{width:1920,height:1080}})
+  // Include the last gap before the loading overlay disappears. Measuring
+  // just time-to-ready misses a several-second freeze in an otherwise fast boot.
+  await page.addInitScript(()=>{
+    let last=performance.now()
+    let longest=0
+    function tick(){
+      const now=performance.now()
+      longest=Math.max(longest,Math.round(now-last))
+      last=now
+      if(document.body?.classList.contains('ready'))window.startupGap=longest
+      else requestAnimationFrame(tick)
+    }
+    requestAnimationFrame(tick)
+  })
   const errors=[]
   page.on('pageerror',e=>{errors.push(e.message);console.error(e.message)})
   page.on('console',m=>{if(['error','warning'].includes(m.type()))console.log(m.text().slice(0,500))})
   await page.goto('http://127.0.0.1:5379/')
-  await page.locator('body.ready').waitFor({timeout:60000})
+  await page.waitForFunction(()=>window.startupGap!==undefined,null,{timeout:60000})
   const summary=await page.evaluate(()=>{
     const {renderer,scene,later}=window.bench
     const gl=renderer.getContext()
     const ext=gl.getExtension('WEBGL_debug_renderer_info')
     const stages=performance.getEntriesByType('mark').map(e=>[e.name,Math.floor(e.startTime)])
-    const info={ready:Math.round(performance.now()),stages,gpu:ext&&gl.getParameter(ext.UNMASKED_RENDERER_WEBGL),
+    const info={ready:Math.round(performance.now()),maxStartupGapMs:window.startupGap,stages,gpu:ext&&gl.getParameter(ext.UNMASKED_RENDERER_WEBGL),
       timer:!!gl.getExtension('EXT_disjoint_timer_query_webgl2'),memory:renderer.info.memory,
       tex:performance.getEntriesByType('resource').filter(r=>/\.(hdr|jpg|webp|ktx2|bin)$/.test(r.name)).reduce((a,b)=>a+b.decodedBodySize,0)}
     const maps=new Set(),geometry=new Set()

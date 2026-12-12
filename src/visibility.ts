@@ -1,5 +1,6 @@
 import * as T from 'three'
 import { reflectionFloor, trackLevel } from './waterline'
+import { yieldPage } from './startup'
 
 type Span={box:T.Box3, start:number, end:number}
 type Stream={mesh:T.Mesh, box:T.Box3, spans:Span[]}
@@ -83,7 +84,7 @@ function intersects(box:T.Box3){
 
 // Only the two fixed, world-space station models use these bounds. Moving
 // trains, fish and falling leaves retain their own transforms and visibility.
-export function sectionStation(root:T.Group) {
+export async function sectionStation(root:T.Group) {
   const streams:Stream[]=[]
   const paving:T.InstancedMesh[]=[]
   const caps=[10,6,4].map(sides=>{
@@ -108,6 +109,7 @@ export function sectionStation(root:T.Group) {
         root.add(part.mesh)
         streams.push(part)
       }
+      if(g.index.count>180000)await yieldPage()
     }else{
       g.computeBoundingBox()
       streams.push({mesh:o,box:g.boundingBox!.expandByScalar(.07),spans:[]})

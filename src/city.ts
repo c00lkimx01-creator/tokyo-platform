@@ -2,6 +2,7 @@ import { Group, Mesh, MeshStandardMaterial, BoxGeometry, ExtrudeGeometry, Shape,
 import { box, rod, paint, label, random } from './parts'
 import { cityAtlas, texture, walls } from './cityAtlas'
 import { streets } from './cityStreet'
+import { yieldPage } from './startup'
 
 const ground = -7.5
 const halfTurn = Math.PI * .5
@@ -62,7 +63,7 @@ function airConGrille() {
   })
 }
 
-export function buildCity(scene: Group) {
+export async function buildCity(scene: Group) {
   const rand = random(8715)
   const range = (a: number, b: number) => a + (b - a) * rand()
   const sample = (n: number) => Math.floor(rand() * n)
@@ -240,6 +241,7 @@ export function buildCity(scene: Group) {
   }
 
   for (const side of [1, -1]) {
+    await yieldPage()
     // North plaza and the low-rise blocks west of it leave a view of the
     // setting sun along the track. Tallest buildings line the south street.
     for (let row = 0; row < 2; row++) {
@@ -351,5 +353,6 @@ export function buildCity(scene: Group) {
       rod(house, metal, -2.43 + i * .24, 9.91, -3.74, -2.43 + i * .24, 9.91, -2.76, .017, 5)
     }
   }
+  await yieldPage()
   streets(scene, random(2966))
 }

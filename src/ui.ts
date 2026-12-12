@@ -6,6 +6,7 @@ const messages={
     now:'現代',future:'100年後',station:'高円寺',forward:'100年後へ',back:'現代に戻る',
     webgl:'WebGL 2 を起動できません。ブラウザのハードウェア アクセラレーションを有効にしてください。',
     hdr:'HDR 描画に対応した GPU が必要です。',
+    lost:'描画の準備中に GPU との接続が切れました。ページを再読み込みしてください。',
     compression:'圧縮テクスチャの表示には次の拡張機能が必要です。',
     load:'駅のデータを読み込めませんでした。ページを再読み込みしてください。'
   },
@@ -16,13 +17,14 @@ const messages={
     now:'Present day',future:'100 years later',station:'Kōenji',forward:'Travel to 2126',back:'Back to 2026',
     webgl:'WebGL 2 could not start. Enable hardware acceleration in your browser.',
     hdr:'This scene requires a GPU that supports HDR rendering.',
+    lost:'The graphics context was lost during startup. Reload the page to try again.',
     compression:'Your GPU needs this extension to display compressed textures.',
     load:'Could not load the station. Reload the page to try again.'
   }
 }
 
 export class StartupError extends Error {
-  constructor(readonly reason:'webgl'|'hdr'|'compression',readonly detail='',cause?:unknown){
+  constructor(readonly reason:'webgl'|'hdr'|'compression'|'lost',readonly detail='',cause?:unknown){
     super(reason+' '+detail,{cause})
   }
 }
@@ -32,6 +34,7 @@ export function stationUI(startInFuture:boolean){
   const era=document.getElementById('era')!
   const next=document.getElementById('destination')!
   const loading=document.getElementById('loading')!
+  const line=loading.querySelector<HTMLElement>('.line')!
   let text=messages.en
   let age=startInFuture?1:0, future=startInFuture, finish=0
   let failure:StartupError | 'load' | undefined
@@ -58,6 +61,10 @@ export function stationUI(startInFuture:boolean){
   window.addEventListener('languagechange',localize)
 
   return {
+    progress(percent:number){
+      line.style.setProperty('--progress',String(percent/100))
+      line.setAttribute('aria-valuenow',String(Math.round(percent)))
+    },
     display(t:number,value:number,target:boolean){
       if(age!==value||future!==target){
         finish=t+2.15
@@ -68,6 +75,7 @@ export function stationUI(startInFuture:boolean){
       document.body.classList.toggle('travel',t<finish)
     },
     fail(error:unknown){
+      if(failure instanceof StartupError&&failure.reason==='lost')return
       failure=error instanceof StartupError?error:'load'
       loading.classList.add('failed')
       localize()

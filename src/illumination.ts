@@ -2,6 +2,7 @@ import * as T from 'three'
 import { solarPower, skyGLSL, sunDir, summerSun, summerPower } from './daylight'
 import { singularity, turbulence } from './singularity'
 import { transit } from './transit'
+import { gpuReady, uploadCanvases } from './startup'
 
 function skyDome(panorama:T.Texture,future:boolean) {
   const sky = new T.Mesh(new T.SphereGeometry(1,48,24),new T.ShaderMaterial({
@@ -51,8 +52,26 @@ function skyDome(panorama:T.Texture,future:boolean) {
   return sky
 }
 
-export function illuminate(scene:T.Scene, renderer:T.WebGLRenderer, panorama:T.Texture,
-                           select:(camera:T.Camera,target:T.WebGLRenderTarget|null)=>void,future=false) {
+// Use the final reflection shader during the probe capture too. The empty
+// target contributes no light until the station has been filtered into it.
+// Three r187 filters the 384px faces to a 256px PMREM ending at 8px.
+function reflectionTarget() {
+  const target=new T.WebGLCubeRenderTarget(256,{
+    type:T.HalfFloatType,minFilter:T.LinearMipmapLinearFilter,
+    colorSpace:T.LinearSRGBColorSpace,depthBuffer:false
+  })
+  target.texture.isPMREMTexture=true
+  const levels:T.CompressedTextureMipmap[]=[]
+  for(let size=target.width;size>=8;size>>=1){
+    levels.push({width:size,height:size} as T.CompressedTextureMipmap)
+  }
+  target.texture.mipmaps=levels
+  return target
+}
+
+export async function illuminate(scene:T.Scene, renderer:T.WebGLRenderer, panorama:T.Texture,
+                           select:(camera:T.Camera,target:T.WebGLRenderTarget|null)=>void,
+                           filter:T.PMREMGenerator,progress:(step:number)=>void,future=false) {
   const dusk=new T.Color(.65,.556,.46), night=new T.Color(.037,.082,.106)
   if(future)dusk.setRGB(.255,.529,.83)
   const fog=scene.fog=new T.FogExp2(dusk,.0076)
@@ -87,8 +106,21 @@ export function illuminate(scene:T.Scene, renderer:T.WebGLRenderer, panorama:T.T
   const cube=new T.WebGLCubeRenderTarget(384,{type:T.HalfFloatType})
   const capture=new T.CubeCamera(.05,385,cube)
   capture.position.set(2,1.57,8.4)
+  const radiance=reflectionTarget()
+  renderer.initRenderTarget(radiance)
+  scene.environment=radiance.texture
+  scene.environmentIntensity=0
+  renderer.setRenderTarget(cube)
+  progress(0)
+  filter.compileCubemapShader()
+  const compiled=renderer.compileAsync(scene,capture.children[0] as T.Camera)
+  renderer.setRenderTarget(null)
+  await Promise.all([compiled,uploadCanvases(renderer,scene)])
+  progress(1)
   capture.update(renderer,scene)
   captured=true
+  await gpuReady(renderer)
+  progress(2)
   // PCF only samples depth. The static shadow pass is finished, so release
   // its full-size colour attachment and framebuffer, retaining the depth map.
   const target=shadow.map!
@@ -96,11 +128,9 @@ export function illuminate(scene:T.Scene, renderer:T.WebGLRenderer, panorama:T.T
   target.depthTexture=null
   target.dispose()
   target.depthTexture=depth
-  const filter=new T.PMREMGenerator(renderer)
-  const radiance=filter.fromCubemap(cube.texture)
-  scene.environment=radiance.texture
+  filter.fromCubemap(cube.texture,radiance)
   scene.environmentIntensity=.88
+  await gpuReady(renderer)
   cube.dispose()
-  filter.dispose()
   return sun
 }

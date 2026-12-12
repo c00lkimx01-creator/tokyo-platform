@@ -5,6 +5,7 @@ import { sheet, group, rect, txt, mincho, ink } from './stationArt'
 import { installSigns } from './stationSigns'
 import { installVending } from './stationDrinks'
 import { posters } from './stationPrint'
+import { yieldPage } from './startup'
 
 const metal = paint(0x989c9a,.34,.72)
 const steel = paint(0x575b59,.55,.53)
@@ -181,10 +182,13 @@ function umbrella(g: Group,x: number,z: number, rotation: number) {
 
 export async function buildStation(scene: Group,local: Group) {
   const prints = await posters()
+  await yieldPage()
   const g = group(scene,0,0,0)
   g.name = '高円寺・駅設備'
   installSigns(g)
+  await yieldPage()
   installVending(g)
+  await yieldPage()
   const seat=shell()
   for(const z of [-44,-20,-4,28,44]) seating(local,z,6,seat,straw)
   for(const [i,z] of [-35,-28,-11,5,12,20,35].entries())display(local,z,prints,i%4)

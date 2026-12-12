@@ -1,4 +1,5 @@
 import * as T from 'three'
+import { yieldPage } from './startup'
 
 // The platform datum is the top of the paving. Surface runoff is separated
 // from the flooded right of way by the concrete curb.
@@ -53,9 +54,10 @@ export function waterMargin(x:number,z:number){
   return min(shore,3.98-abs(x),53.57-abs(z),max(abs(x)-1.19,z+11.81,-19.93-z))
 }
 
-export function bankTexture(){
+export async function bankTexture(){
   const data=new Uint8Array(width*length)
   for(let j=0;j<length;j++){
+    if(j%512===0)await yieldPage()
     const z=((j+.5)/length-.5)*108
     for(let i=0;i<width;i++){
       const x=((i+.5)/width-.5)*8.5

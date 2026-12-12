@@ -1,10 +1,11 @@
 import * as T from 'three'
 import { random } from './parts'
+import { yieldPage } from './startup'
 
 // Periodic wave slopes. Trace a regular sheet of rays through those slopes
 // onto a receiver below, concentrating light where refracted rays converge.
 // RG stores direction, B stores the resulting caustic intensity.
-export function waveTexture(){
+export async function waveTexture(){
   const n=384
   const rng=random(51512)
   const dx=new Float32Array(n*n),dz=new Float32Array(n*n)
@@ -12,6 +13,7 @@ export function waveTexture(){
   const data=new Uint8Array(n*n*4)
   const ix=(x:number,y:number)=>((x+n)%n)+((y+n)%n)*n
   for(let i=0;i<26;i++){
+    if(i%4===0)await yieldPage()
     const a=rng()*6.283,frequency=2+rng()**1.55*21
     const kx=Math.round(Math.cos(a)*frequency),ky=Math.round(Math.sin(a)*frequency)
     const phi=rng()*6.283,weight=.33/(1+frequency*.025)
