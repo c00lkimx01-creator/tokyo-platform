@@ -15,4 +15,4 @@ npm ci
 npm run dev
 ```
 
-[Credits](CREDITS.md)
+[MIT License](LICENSE) · [CC0 asset credits](CREDITS.md)
