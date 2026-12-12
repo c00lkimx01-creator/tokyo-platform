@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Kōenji Station, Tokyo</title>
   <script>
-    // Localize the loading sign before the renderer bundle arrives.
+    // Localize the loading sign and controls before the renderer bundle arrives.
     {
       const setLanguage = () => {
         document.documentElement.lang = /^ja\b/i.test(navigator.language) ? 'ja' : 'en'
@@ -26,7 +26,7 @@
     .badge{justify-self:end;border:3px solid #f68334;border-radius:6px;display:flex;flex-direction:column;width:40px;height:40px;font:800 13px/16px Arial;padding:1px}
     .badge b{font-size:18px}
     .sign strong{font-size:34px;letter-spacing:.17em}
-    html:lang(ja) .sign [lang=en],html:lang(en) .sign [lang=ja]{display:none}
+    html:lang(ja) [lang=en],html:lang(en) [lang=ja]{display:none}
     .sign strong:lang(en){letter-spacing:.035em}
     .sign small{font:600 12px Arial;letter-spacing:.12em;text-align:left;color:#d0d1cf}
     .line{grid-column:1/-1;height:3px;background:#424443;overflow:hidden}
@@ -34,19 +34,25 @@
     #status{grid-column:1/-1;letter-spacing:.18em;font:500 12px Arial,sans-serif;color:#c8cbc8}
     #loading.failed .line:after{display:none}
     #loading.failed #status{max-width:360px;letter-spacing:.02em;font-size:14px;line-height:1.55;overflow-wrap:anywhere}
-    #guide,#reflections{position:fixed;background:#111412ac;border:1px solid #ffffff30;border-radius:7px;box-shadow:0 2px 20px #0002;backdrop-filter:blur(12px);font-size:12px;letter-spacing:.06em;pointer-events:none;opacity:0;visibility:hidden;transition:opacity .3s,visibility 0s .3s;white-space:nowrap}
-    #guide{display:flex;align-items:center;gap:21px;padding:10px 17px;bottom:28px;left:50%;transform:translateX(-50%)}
+    #guide,#reflections,#returnHint{position:fixed;background:#111412ac;border:1px solid #ffffff30;border-radius:7px;box-shadow:0 2px 20px #0002;backdrop-filter:blur(12px);font-size:12px;letter-spacing:.06em;pointer-events:none;opacity:0;visibility:hidden;transition:opacity .3s,visibility 0s .3s;white-space:nowrap}
+    #guide,#returnHint{bottom:28px;left:50%;transform:translateX(-50%)}
+    #guide{display:flex;align-items:center;gap:21px;padding:10px 17px}
+    #loading.failed~#guide,.ready .preview,body:not(.ready) .play{display:none}
     kbd{font:500 11px Arial;letter-spacing:.09em;padding:3px 5px;border-radius:3px;margin-right:6px;box-shadow:inset 0 0 0 1px #ffffff80}
     #guide>span:first-of-type{display:flex;align-items:center;gap:9px;font-weight:600}
     i{width:13px;height:19px;border:1.4px solid white;border-radius:9px;display:inline-block;position:relative}
     i:after{content:'';width:2px;height:5px;position:absolute;left:4px;top:2px;background:white;border-radius:2px}
     .ready #loading{opacity:0}
-    .ready.help #guide,.ready.help #reflections,.ready #reflections.peek{visibility:visible;opacity:1;transition-delay:0s}
+    .help #guide,.ready.help #reflections,.ready #reflections.peek,.ready:not(.help) #returnHint.show{visibility:visible;opacity:1;transition-delay:0s}
     button{display:inline-flex;align-items:center;color:#ffce91;font:inherit;letter-spacing:inherit;background:none;border:none;padding:3px 0;cursor:pointer}
-    .ready.help #cross,.ready.help #reflections{pointer-events:auto}
+    .ready.help #cross,.ready.help #reflections,.ready:not(.help) #returnHint.show{pointer-events:auto}
     button:hover,button:focus-visible{color:white}
     button:focus-visible{outline:2px solid white;outline-offset:2px;border-radius:3px}
     button kbd{box-shadow:inset 0 0 0 1px currentColor}
+    #returnHint{background:#101713e0;color:#fff9eb;padding:11px 18px;font-size:15px;font-weight:600;letter-spacing:.04em}
+    #returnHint:hover{border-color:#ffce91}
+    #returnHint kbd{display:inline-grid;place-items:center;width:27px;height:27px;margin:0 8px 0 0;padding:0;background:#ffce91;color:#22170e;font:700 16px Arial;box-shadow:0 2px #b67e47;border-radius:5px;letter-spacing:0}
+    #returnHint:lang(en) kbd{margin:0 4px}
     #reflections:not([hidden]){display:flex;align-items:center;gap:14px;top:28px;right:28px;padding:8px 10px 8px 14px;background:#101713d6;letter-spacing:.04em}
     .methods{display:flex;gap:2px;border-radius:5px;padding:2px;background:#05090785}
     .methods button{justify-content:center;min-width:51px;padding:5px 9px;line-height:16px;border-radius:4px;color:#f6f3ed}
@@ -74,15 +80,26 @@
     <div class="methods"><button id="ssr">SSR</button><button id="planar"></button></div>
   </div>
   <div id="guide">
-    <button id="cross"><kbd>T</kbd><span id="destination"></span></button>
-    <span><i></i><span id="start"></span></span>
-    <span><kbd>WASD</kbd><span id="move"></span></span>
-    <span><kbd>Shift</kbd><span id="faster"></span></span>
-    <span><kbd>C</kbd><span id="crouch"></span></span>
-    <span><kbd>R</kbd><span id="restart"></span></span>
-    <span><kbd>M</kbd><span id="mute"></span></span>
-    <span><kbd>H</kbd><span id="help"></span></span>
+    <button id="cross" aria-keyshortcuts="T" disabled>
+      <kbd>T</kbd><span class="preview" lang="ja">時代を切り替え</span><span class="preview" lang="en">Switch years</span>
+      <span class="play" id="destination"></span>
+    </button>
+    <span>
+      <i></i>
+      <span class="preview" lang="ja">マウスで見回す</span><span class="preview" lang="en">Look around</span>
+      <span class="play" lang="ja">クリックで開始</span><span class="play" lang="en">Click to start</span>
+    </span>
+    <span><kbd>WASD</kbd><span lang="ja">移動</span><span lang="en">Move</span></span>
+    <span><kbd>Shift</kbd><span lang="ja">早歩き</span><span lang="en">Walk faster</span></span>
+    <span><kbd>C</kbd><span lang="ja">かがむ</span><span lang="en">Crouch</span></span>
+    <span><kbd>R</kbd><span lang="ja">最初から</span><span lang="en">Restart</span></span>
+    <span><kbd>M</kbd><span lang="ja">消音</span><span lang="en">Mute</span></span>
+    <span><kbd>H</kbd><span lang="ja">操作表示</span><span lang="en">Controls</span></span>
   </div>
+  <button id="returnHint" aria-keyshortcuts="T">
+    <span lang="ja"><kbd>T</kbd>を押して現代に戻る</span>
+    <span lang="en">Press <kbd>T</kbd> to return to 2026</span>
+  </button>
   <script type="module" src="/src/main.ts"></script>
 </body>
 </html>

@@ -3,6 +3,7 @@ import { obstacles } from './parts'
 import { Soundscape } from './audio'
 import { waterMargin, splash } from './waterline'
 import { transit, tremor, reveal, collapse } from './transit'
+import type { stationUI } from './ui'
 
 const {damp,clamp}=T.MathUtils
 const start={x:2.36,z:10.26,yaw:.046,pitch:-.036}
@@ -22,7 +23,7 @@ function constrain(p:T.Vector2) {
   }
 }
 
-export function walker(canvas:HTMLCanvasElement, camera:T.PerspectiveCamera, toggleReflections:()=>void) {
+export function walker(canvas:HTMLCanvasElement, camera:T.PerspectiveCamera, ui:ReturnType<typeof stationUI>) {
   const pos=new T.Vector2(start.x,start.z)
   const velocity=new T.Vector2()
   const target=new T.Vector2()
@@ -72,14 +73,15 @@ export function walker(canvas:HTMLCanvasElement, camera:T.PerspectiveCamera, tog
     if(locked()||dragging)move(e.movementX,e.movementY)
   })
   function cross(){
+    ui.acknowledgeTravel()
     begin()
     transit.travel()
     canvas.focus()
   }
-  document.querySelector('#cross')!.addEventListener('click',cross)
+  document.querySelectorAll('#cross,#returnHint').forEach(button=>button.addEventListener('click',cross))
   window.addEventListener('keydown',e=>{
     if(e.metaKey||e.ctrlKey||e.altKey||e.repeat||!document.body.classList.contains('ready'))return
-    if(e.code==='KeyF'){toggleReflections();return}
+    if(e.code==='KeyF'){ui.toggleReflections();return}
     if(e.code==='KeyH'){document.body.classList.toggle('help'); return}
     if(e.code==='KeyM'){audio.toggle(); return}
     if(e.code==='KeyT'){e.preventDefault();cross();return}
