@@ -22,7 +22,7 @@ function constrain(p:T.Vector2) {
   }
 }
 
-export function walker(canvas: HTMLCanvasElement, camera:T.PerspectiveCamera) {
+export function walker(canvas:HTMLCanvasElement, camera:T.PerspectiveCamera, toggleReflections:()=>void) {
   const pos=new T.Vector2(start.x,start.z)
   const velocity=new T.Vector2()
   const target=new T.Vector2()
@@ -79,6 +79,7 @@ export function walker(canvas: HTMLCanvasElement, camera:T.PerspectiveCamera) {
   document.querySelector('#cross')!.addEventListener('click',cross)
   window.addEventListener('keydown',e=>{
     if(e.metaKey||e.ctrlKey||e.altKey||e.repeat||!document.body.classList.contains('ready'))return
+    if(e.code==='KeyF'){toggleReflections();return}
     if(e.code==='KeyH'){document.body.classList.toggle('help'); return}
     if(e.code==='KeyM'){audio.toggle(); return}
     if(e.code==='KeyT'){e.preventDefault();cross();return}

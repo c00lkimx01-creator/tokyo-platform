@@ -99,7 +99,7 @@ async function boot() {
   ui.progress(88)
   await yieldPage()
   const film=optics(renderer,camera,{scene,sun},{scene:later,sun:futureSun},weather)
-  const walk=walker(canvas,camera)
+  const walk=walker(canvas,camera,ui.toggleReflections)
   if(startInFuture){
     transit.travel()
     transit.age.value=1

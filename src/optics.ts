@@ -258,7 +258,7 @@ export function optics(renderer:T.WebGLRenderer, camera:T.PerspectiveCamera, cur
   const water=quad(reconstruct+contactGLSL+shallows,{
     ...common,shadowTex,worldToSun,time:settings.time,erosion:weather.erosion,bank:weather.bank,
     waves:weather.waves,steps:{value:ripples},px:{value:px},
-    trackMirror:{value:reflected.track.texture},puddleMirror:{value:reflected.puddle.texture},dry:{value:frame.texture}
+    ...reflected.uniforms,stationProbe:{value:future.scene.environment},dry:{value:frame.texture}
   })
   const sceneHDR={value:frame.texture}
   const film=quad(cameraFilm,{

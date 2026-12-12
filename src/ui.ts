@@ -1,7 +1,10 @@
+import { waterSSR } from './waterline'
+
 const messages={
   ja:{
-    controls:{start:'クリックで開始',move:'移動',faster:'早歩き',crouch:'かがむ',restart:'最初から',mute:'消音',help:'操作表示'},
-    canvas:'高円寺駅のホーム。クリックして開始。マウスで見回す。WASD で移動、Shift で早歩き、C でかがむ、T で時代を切り替え、R で最初から、M で消音、H で操作表示、Esc でマウスを解放。',
+    controls:{start:'クリックで開始',move:'移動',faster:'早歩き',crouch:'かがむ',restart:'最初から',mute:'消音',help:'操作表示',
+      reflectionTitle:'水面反射',planar:'平面反射'},
+    canvas:'高円寺駅のホーム。クリックして開始。マウスで見回す。WASD で移動、Shift で早歩き、C でかがむ、T で時代を切り替え、R で最初から、M で消音、H で操作表示、Esc でマウスを解放。2126年は F で水面反射を切り替え。',
     nowTitle:'高円寺　17時24分 ｜ Kōenji, Tokyo',futureTitle:'高円寺　2126年の夏 ｜ Kōenji, Tokyo',
     now:'現代',future:'100年後',station:'高円寺',forward:'100年後へ',back:'現代に戻る',
     webgl:'WebGL 2 を起動できません。ブラウザのハードウェア アクセラレーションを有効にしてください。',
@@ -11,8 +14,9 @@ const messages={
     load:'駅のデータを読み込めませんでした。ページを再読み込みしてください。'
   },
   en:{
-    controls:{start:'Click to start',move:'Move',faster:'Walk faster',crouch:'Crouch',restart:'Restart',mute:'Mute',help:'Controls'},
-    canvas:'Kōenji Station platform. Click to start. Look around with the mouse. Use WASD to move, Shift to walk faster, C to crouch, T to switch years, R to restart, M to mute, H to show controls, and Esc to release the mouse.',
+    controls:{start:'Click to start',move:'Move',faster:'Walk faster',crouch:'Crouch',restart:'Restart',mute:'Mute',help:'Controls',
+      reflectionTitle:'Water reflections',planar:'Planar'},
+    canvas:'Kōenji Station platform. Click to start. Look around with the mouse. Use WASD to move, Shift to walk faster, C to crouch, T to switch years, R to restart, M to mute, H to show controls, and Esc to release the mouse. In 2126, press F to switch water reflections.',
     nowTitle:'Kōenji Station at 17:24 | Tokyo',futureTitle:'Kōenji Station in Summer 2126 | Tokyo',
     now:'Present day',future:'100 years later',station:'Kōenji',forward:'Travel to 2126',back:'Back to 2026',
     webgl:'WebGL 2 could not start. Enable hardware acceleration in your browser.',
@@ -30,6 +34,9 @@ export class StartupError extends Error {
 }
 
 export function stationUI(startInFuture:boolean){
+  const reflections=document.getElementById('reflections')!
+  const ssr=document.getElementById('ssr')!
+  const planar=document.getElementById('planar')!
   const year=document.getElementById('year')!
   const era=document.getElementById('era')!
   const next=document.getElementById('destination')!
@@ -38,8 +45,19 @@ export function stationUI(startInFuture:boolean){
   let text=messages.en
   let age=startInFuture?1:0, future=startInFuture, finish=0
   let failure:StartupError | 'load' | undefined
+  let peekTimer=0
+
+  function setSSR(enabled:boolean){
+    waterSSR.value=enabled
+    ssr.setAttribute('aria-pressed',String(enabled))
+    planar.setAttribute('aria-pressed',String(!enabled))
+  }
+  ssr.onclick=()=>setSSR(true)
+  planar.onclick=()=>setSSR(false)
+  setSSR(waterSSR.value)
 
   function updateTime(){
+    reflections.hidden=age===0
     year.textContent=String(2026+Math.round(age*100))
     era.textContent=age===1?text.future:age===0?text.now:text.station
     next.textContent=future?text.back:text.forward
@@ -61,6 +79,15 @@ export function stationUI(startInFuture:boolean){
   window.addEventListener('languagechange',localize)
 
   return {
+    toggleReflections(){
+      if(reflections.hidden)return
+      setSSR(!waterSSR.value)
+      if(!document.body.classList.contains('help')){
+        reflections.classList.add('peek')
+        clearTimeout(peekTimer)
+        peekTimer=window.setTimeout(()=>reflections.classList.remove('peek'),1600)
+      }
+    },
     progress(percent:number){
       line.style.setProperty('--progress',String(percent/100))
       line.setAttribute('aria-valuenow',String(Math.round(percent)))

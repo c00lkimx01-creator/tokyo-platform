@@ -7,6 +7,7 @@ export const trackLevel=-.5
 export const puddleLevel=.008
 export const waterExtinction=new T.Vector3(.66,.28,.19)
 export const reflectionFloor={value:-1000}
+export const waterSSR={value:true}
 const width=384,length=4096
 const {sin,cos,abs,max,min}=Math
 
