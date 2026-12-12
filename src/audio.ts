@@ -115,7 +115,7 @@ export class Soundscape {
     s.start(t,Math.random()*4,length+.01)
   }
   private async loadSteps(ctx:AudioContext){
-    const response=await fetch('/puddles.wav')
+    const response=await fetch(import.meta.env.BASE_URL+'puddles.wav')
     if(!response.ok)throw Error(String(response.status))
     this.puddles=await ctx.decodeAudioData(await response.arrayBuffer())
   }

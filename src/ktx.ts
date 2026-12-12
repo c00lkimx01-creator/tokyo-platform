@@ -1,4 +1,5 @@
 import * as T from 'three'
+import { StartupError } from './ui'
 import { ZSTDDecoder } from 'three/addons/libs/zstddec.module.js'
 import {
   read, KHR_SUPERCOMPRESSION_ZSTD, VK_FORMAT_BC5_UNORM_BLOCK,
@@ -16,7 +17,7 @@ const formats=new Map<number,T.CompressedPixelFormat>([
 
 export function checkTextureSupport(renderer:T.WebGLRenderer){
   for(const ext of ['EXT_texture_compression_bptc','EXT_texture_compression_rgtc']){
-    if(!renderer.extensions.has(ext))throw Error('この環境では圧縮テクスチャを表示できません。必要な拡張 '+ext)
+    if(!renderer.extensions.has(ext))throw new StartupError('compression',ext)
   }
 }
 

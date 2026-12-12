@@ -3,7 +3,7 @@ import { buildModel, futureModel } from './model'
 import { batchScene } from './batch'
 import { sectionStation } from './visibility'
 import { ageMaps, breeze } from './patina'
-import { timeDisplay } from './chronology'
+import { stationUI, StartupError } from './ui'
 import { illuminate } from './illumination'
 import { trainSpeed } from './daylight'
 import { checkTextureSupport, readTexture } from './ktx'
@@ -20,12 +20,20 @@ import { shoals } from './fish'
 import { transit } from './transit'
 import { suspendedDebris } from './lift'
 
+const startInFuture=new URLSearchParams(location.search).get('year')==='2126'
+const ui=stationUI(startInFuture)
+
 async function boot() {
   const canvas=document.querySelector('canvas')!
   const scene=new T.Scene()
   const camera=new T.PerspectiveCamera(61,innerWidth/innerHeight,.045,420)
-  const renderer=new T.WebGLRenderer({canvas,powerPreference:'high-performance',reversedDepthBuffer:true})
-  if(!renderer.extensions.has('EXT_color_buffer_float'))throw Error('HDR 描画に対応した GPU が必要です')
+  let renderer:T.WebGLRenderer
+  try {
+    renderer=new T.WebGLRenderer({canvas,powerPreference:'high-performance',reversedDepthBuffer:true})
+  } catch(error) {
+    throw new StartupError('webgl', '', error)
+  }
+  if(!renderer.extensions.has('EXT_color_buffer_float'))throw new StartupError('hdr')
   renderer.debug.onShaderError=(gl,program,vs,fs)=>{
     const log=[gl.getProgramInfoLog(program),gl.getShaderInfoLog(vs),gl.getShaderInfoLog(fs)].join('\n')
     throw Error('Shader error: '+log)
@@ -57,8 +65,7 @@ async function boot() {
   const lift=suspendedDebris(scene)
   const film=optics(renderer,camera,{scene,sun},{scene:later,sun:futureSun},weather)
   const walk=walker(canvas,camera)
-  const display=timeDisplay()
-  if(new URLSearchParams(location.search).get('year')==='2126'){
+  if(startInFuture){
     transit.travel()
     transit.age.value=1
   }
@@ -85,7 +92,7 @@ async function boot() {
     elapsed+=dt
     transit.advance(dt,camera.position.z)
     breeze.value=elapsed
-    display(elapsed)
+    ui.display(elapsed,transit.age.value,transit.future)
     dustTime+=dt*(transit.running?transit.velocity.value/trainSpeed:1)
     if(transit.age.value<1){
       train(transit.railSeconds)
@@ -106,5 +113,5 @@ async function boot() {
 }
 boot().catch(error=>{
   console.error(error)
-  document.querySelector('#status')!.textContent=error.message
+  ui.fail(error)
 })

@@ -9,7 +9,7 @@ import { transit, reveal, collapse } from './transit'
 import { agedSurface, flutter, ageMaps } from './patina'
 
 export async function loadProbes(future=false) {
-  const response=await fetch(future?'/afterlight.bin':'/daylight.bin')
+  const response=await fetch(import.meta.env.BASE_URL+(future?'afterlight.bin':'daylight.bin'))
   const data=new Uint16Array(await response.arrayBuffer())
   if(!response.ok||data.length!==cells.x*cells.y*cells.z*24) throw Error('間接光マップを読み込めません')
   const light=new T.Data3DTexture(data,cells.x*6,cells.y,cells.z)

@@ -1,5 +1,3 @@
-import { transit } from './transit'
-
 // The front reaches the skyline first and then runs down the platform. Both
 // frames store view distance in alpha, so foreground rubble and leaves catch
 // the same advancing edge as the corresponding intact surfaces.
@@ -35,23 +33,3 @@ export const timeFront=/*glsl*/`
     #include <colorspace_fragment>
   }
 `
-
-export function timeDisplay(){
-  const year=document.querySelector('#year')!
-  const legend=document.querySelector('#era')!
-  const next=document.querySelector('#destination')!
-  let previous=-1
-  let finish=0
-  return (t:number)=>{
-    const age=transit.age.value
-    if(age!==previous){
-      if(previous>=0)finish=t+2.15
-      year.textContent=String(2026+Math.round(age*100))
-      legend.textContent=age===1?'100年後':age===0?'現代':'高円寺'
-      if(age===1||age===0)document.title=age===1?'高円寺　2126年の夏 ｜ Kōenji, Tokyo':'高円寺　17時24分 ｜ Kōenji, Tokyo'
-      next.textContent=transit.future?'現代に戻る':'100年後へ'
-      previous=age
-    }
-    document.body.classList.toggle('travel',t<finish)
-  }
-}

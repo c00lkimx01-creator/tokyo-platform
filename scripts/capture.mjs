@@ -15,7 +15,7 @@ try {
   await mkdir('previews',{recursive:true})
   await mkdir('.cache',{recursive:true})
   browser=await chromium.launch({channel:'chrome',headless:true,args:['--enable-gpu']})
-  const page=await browser.newPage({viewport:{width:1920,height:1080},acceptDownloads:true})
+  const page=await browser.newPage({locale:'ja-JP',viewport:{width:1920,height:1080},acceptDownloads:true})
   page.on('pageerror',e=>errors.push(String(e)))
   page.on('console',m=>{
     if(m.type()==='error')errors.push(m.text())

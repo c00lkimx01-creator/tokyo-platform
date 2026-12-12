@@ -1,0 +1,76 @@
+const messages={
+  ja:{
+    controls:{start:'クリックで開始',move:'移動',faster:'早歩き',crouch:'かがむ',restart:'最初から',mute:'消音',help:'操作表示'},
+    canvas:'高円寺駅のホーム。クリックして開始。マウスで見回す。WASD で移動、Shift で早歩き、C でかがむ、T で時代を切り替え、R で最初から、M で消音、H で操作表示、Esc でマウスを解放。',
+    nowTitle:'高円寺　17時24分 ｜ Kōenji, Tokyo',futureTitle:'高円寺　2126年の夏 ｜ Kōenji, Tokyo',
+    now:'現代',future:'100年後',station:'高円寺',forward:'100年後へ',back:'現代に戻る',
+    webgl:'WebGL 2 を起動できません。ブラウザのハードウェア アクセラレーションを有効にしてください。',
+    hdr:'HDR 描画に対応した GPU が必要です。',
+    compression:'圧縮テクスチャの表示には次の拡張機能が必要です。',
+    load:'駅のデータを読み込めませんでした。ページを再読み込みしてください。'
+  },
+  en:{
+    controls:{start:'Click to start',move:'Move',faster:'Walk faster',crouch:'Crouch',restart:'Restart',mute:'Mute',help:'Controls'},
+    canvas:'Kōenji Station platform. Click to start. Look around with the mouse. Use WASD to move, Shift to walk faster, C to crouch, T to switch years, R to restart, M to mute, H to show controls, and Esc to release the mouse.',
+    nowTitle:'Kōenji Station at 17:24 | Tokyo',futureTitle:'Kōenji Station in Summer 2126 | Tokyo',
+    now:'Present day',future:'100 years later',station:'Kōenji',forward:'Travel to 2126',back:'Back to 2026',
+    webgl:'WebGL 2 could not start. Enable hardware acceleration in your browser.',
+    hdr:'This scene requires a GPU that supports HDR rendering.',
+    compression:'Your GPU needs this extension to display compressed textures.',
+    load:'Could not load the station. Reload the page to try again.'
+  }
+}
+
+export class StartupError extends Error {
+  constructor(readonly reason:'webgl'|'hdr'|'compression',readonly detail='',cause?:unknown){
+    super(reason+' '+detail,{cause})
+  }
+}
+
+export function stationUI(startInFuture:boolean){
+  const year=document.getElementById('year')!
+  const era=document.getElementById('era')!
+  const next=document.getElementById('destination')!
+  const loading=document.getElementById('loading')!
+  let text=messages.en
+  let age=startInFuture?1:0, future=startInFuture, finish=0
+  let failure:StartupError | 'load' | undefined
+
+  function updateTime(){
+    year.textContent=String(2026+Math.round(age*100))
+    era.textContent=age===1?text.future:age===0?text.now:text.station
+    next.textContent=future?text.back:text.forward
+    const title=age>=.5?text.futureTitle:text.nowTitle
+    if(document.title!==title)document.title=title
+  }
+
+  function localize(){
+    text=document.documentElement.lang==='ja'?messages.ja:messages.en
+    for(const [id,label] of Object.entries(text.controls))document.getElementById(id)!.textContent=label
+    document.querySelector('canvas')!.setAttribute('aria-label',text.canvas)
+    updateTime()
+    if(failure){
+      document.getElementById('status')!.textContent=failure==='load'?text.load:
+        [text[failure.reason],failure.detail].filter(Boolean).join(' ')
+    }
+  }
+  localize()
+  window.addEventListener('languagechange',localize)
+
+  return {
+    display(t:number,value:number,target:boolean){
+      if(age!==value||future!==target){
+        finish=t+2.15
+        age=value
+        future=target
+        updateTime()
+      }
+      document.body.classList.toggle('travel',t<finish)
+    },
+    fail(error:unknown){
+      failure=error instanceof StartupError?error:'load'
+      loading.classList.add('failed')
+      localize()
+    }
+  }
+}
