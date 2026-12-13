@@ -94,7 +94,7 @@ export function foliageMaterial(){
   map.colorSpace=T.SRGBColorSpace
   map.anisotropy=4
   const material=new T.MeshStandardMaterial({map,roughness:.8,vertexColors:true,alphaTest:.34,
-    side:T.DoubleSide,alphaToCoverage:true})
+    side:T.DoubleSide})
   material.userData={organic:true,sway:true,finish:'groundcover'}
   return material
 }

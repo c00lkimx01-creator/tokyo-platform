@@ -10,6 +10,7 @@ import { trainSpeed } from './daylight'
 import { checkTextureSupport, readTexture } from './ktx'
 import { loadSurfaces, scuffMap, setScuffMap } from './surface'
 import { compressCanvases, prewarmCompression, releaseCompression, releaseUploadedCpuMemory } from './compress'
+import { perfMonitor } from './perf'
 import { lightMaterials, loadProbes } from './materials'
 import { optics } from './optics'
 import { walker } from './walk'
@@ -25,8 +26,8 @@ import { yieldPage } from './startup'
 
 const params=new URLSearchParams(location.search)
 const startInFuture=params.get('year')==='2126'
-const initialAA=params.get('aa')==='traa'?'traa':'msaa'
-const ui=stationUI(startInFuture,initialAA)
+const showPerf=params.get('perf')==='1'
+const ui=stationUI(startInFuture)
 
 async function boot() {
   const canvas=document.querySelector('canvas')!
@@ -36,7 +37,7 @@ async function boot() {
   ;(camera as unknown as {_reversedDepth:boolean})._reversedDepth=true
   let renderer:WebGPURenderer
   try {
-    renderer=new WebGPURenderer({canvas,powerPreference:'high-performance',reversedDepthBuffer:true})
+    renderer=new WebGPURenderer({canvas,powerPreference:'high-performance',reversedDepthBuffer:true,trackTimestamp:true})
     await renderer.init()
   } catch(error) {
     throw new StartupError('webgpu', '', error)
@@ -115,8 +116,9 @@ async function boot() {
   const lift=suspendedDebris(scene)
   ui.progress(88)
   await yieldPage()
-  const film=optics(renderer,camera,{scene,sun},{scene:later,sun:futureSun},weather,initialAA)
-  ui.bindAA(mode=>film.setAA(mode))
+  const film=optics(renderer,camera,{scene,sun},{scene:later,sun:futureSun},weather)
+  const perf=perfMonitor(renderer,showPerf)
+  ui.bindPerf(()=>perf.toggle())
   const walk=walker(canvas,camera,ui)
   if(startInFuture){
     transit.travel()
@@ -168,7 +170,10 @@ async function boot() {
       fish(elapsed)
     }
     const speed=walk(dt,elapsed)
+    perf.setFuture(transit.age.value>=.5)
+    perf.begin(now)
     film.draw(elapsed,speed)
+    perf.end(now)
     requestAnimationFrame(frame)
   }
   frame(prev)

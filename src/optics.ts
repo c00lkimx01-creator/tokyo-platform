@@ -13,16 +13,13 @@ import { createShallowsTSL, reflectionView } from './water'
 import { ripples } from './waterline'
 import { gpuReady, uploadCanvases } from './startup'
 import type { AgeMaps } from './patina'
-import type { AAMode } from './ui'
 
-function makeTarget(useRG11B10:boolean, depthBuffer=false, alpha=false, samples=0) {
+function makeTarget(useRG11B10:boolean, depthBuffer=false, alpha=false) {
   const rg11=!alpha && useRG11B10
   return new T.RenderTarget(1,1,{
-    depthBuffer,samples,
+    depthBuffer,samples:0,
     format:rg11?T.RGBFormat:T.RGBAFormat,
-    type:rg11?T.UnsignedInt101111Type:T.HalfFloatType,
-    storeMultisampledColorBuffer:false,
-    storeMultisampledDepthBuffer:depthBuffer && samples>0
+    type:rg11?T.UnsignedInt101111Type:T.HalfFloatType
   })
 }
 
@@ -39,16 +36,12 @@ const HALTON:readonly [number,number][]=[
 ]
 
 type World={scene:T.Scene,sun:T.DirectionalLight}
-export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, current:World, future:World, weather:AgeMaps, initialAA:AAMode='msaa') {
+export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, current:World, future:World, weather:AgeMaps) {
   const useRG11B10=renderer.hasFeature('rg11b10ufloat-renderable')
-  // Allocate either 4x MSAA or 1x + TRAA ping-pong targets on demand so unused
-  // mode buffers don't occupy GPU memory.
-  const frameMSAA=makeTarget(useRG11B10,true,true,4)
-  frameMSAA.depthTexture=new T.DepthTexture(1,1,T.FloatType)
-  const frame1x=makeTarget(useRG11B10,true,true,0)
-  frame1x.depthTexture=new T.DepthTexture(1,1,T.FloatType)
+  const frame=makeTarget(useRG11B10,true,true)
+  frame.depthTexture=new T.DepthTexture(1,1,T.FloatType)
   const taaHistory=[makeTarget(useRG11B10),makeTarget(useRG11B10)]
-  // Resolve scene depth (4x MSAA or 1x) once into a 1x R32F linear view-depth buffer (-p.z)
+  // Resolve scene depth once into a 1x R32F linear view-depth buffer (-p.z)
   // so AO, SSR, TRAA, shafts and motion blur share one format and skip per-tap unprojection.
   const linearZ=new T.RenderTarget(1,1,{
     depthBuffer:false,samples:0,format:T.RedFormat,type:T.FloatType,
@@ -88,7 +81,7 @@ export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, curr
   const toSRGB=uniform(1)
 
   const downTexel=uniform(new T.Vector2())
-  const downFrame=texture(frameMSAA.texture)
+  const downFrame=texture(frame.texture)
 
   const sunStartU=uniform(new T.Vector3())
   const viewToSunU=uniform(new T.Matrix3())
@@ -203,14 +196,12 @@ export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, curr
   }
 
   const lod0=float(0)
-  // Linearise scene depth once into a 1x R32F texture (-viewZ) for both 4x MSAA and 1x paths.
-  const makeResolveZ=(depthTex:T.DepthTexture)=>quad(Fn(()=>{
-    const z=texture(depthTex,uv()).r
+  // Linearise scene depth once into a 1x R32F texture (-viewZ).
+  const resolveZ=quad(Fn(()=>{
+    const z=texture(frame.depthTexture!,uv()).r
     const h=unproject.mul(vec4(0,0,z,1))
     return vec4(h.z.negate().div(h.w),0,0,1)
   })())
-  const resolveZMSAA=makeResolveZ(frameMSAA.depthTexture!)
-  const resolveZ1x=makeResolveZ(frame1x.depthTexture!)
 
   // Half-resolution 18-tap horizon AO pass storing [ao, linearZ].
   const aoPass=quad(Fn(()=>{
@@ -256,7 +247,7 @@ export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, curr
   const blurNext=makeBlur(false)
 
   const reflected=reflectionView(weather.bank,useRG11B10)
-  const dryTex=texture(frameMSAA.texture)
+  const dryTex=texture(frame.texture)
   const water=quad(createShallowsTSL({
     st:stNode(),point,readLinearZ,contact,rtUV,cameraWorld,projScale,sunDir:sunDirU,shadowTex,worldToSun,
     time:timeU,erosion:weather.erosion,bank:weather.bank,waves:weather.waves,steps:ripples,
@@ -264,9 +255,9 @@ export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, curr
     stationProbe:future.scene.environment!,dry:dryTex
   }))
 
-  const sceneHDR=texture(frameMSAA.texture)
+  const sceneHDR=texture(frame.texture)
   const floodedTex=texture(flooded.texture)
-  const taaCurTex=texture(frame1x.texture)
+  const taaCurTex=texture(frame.texture)
   const taaHistTex=texture(taaHistory[0].texture)
   const blurTex=blur.map(rt=>texture(rt.texture))
 
@@ -525,26 +516,10 @@ export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, curr
     stNode(),rtUV,present.texture,ruins.texture,weather.erosion,transit.age,timeU
   ))
 
-  let aaMode:AAMode=initialAA
-  let curW=1, curH=1
   let taaIndex=0, taaFrame=0, taaLastEra=-1
-
-  function syncAATargets(){
-    if(aaMode==='msaa'){
-      frameMSAA.setSize(curW,curH)
-      if(frame1x.width>1){frame1x.setSize(1,1);frame1x.dispose()}
-      for(const rt of taaHistory)if(rt.width>1){rt.setSize(1,1);rt.dispose()}
-    }else{
-      frame1x.setSize(curW,curH)
-      for(const rt of taaHistory)rt.setSize(curW,curH)
-      if(frameMSAA.width>1){frameMSAA.setSize(1,1);frameMSAA.dispose()}
-    }
-    taaLastEra=-1
-  }
 
   function renderWorld(world:World,output:T.RenderTarget|null) {
     const after=world===future
-    const useTRAA=aaMode==='traa'
     const singleEra=output===null
     const eraId=after?1:0
     const resetTAA=!singleEra || taaLastEra!==eraId
@@ -576,7 +551,7 @@ export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, curr
     hasMotionU.value=moved||(!after&&transit.running&&transit.velocity.value!==0)?1:0
 
     let jx=0, jy=0
-    if(useTRAA && singleEra){
+    if(singleEra){
       const [hx,hy]=HALTON[taaFrame&7]
       jx=hx*2*px.value.x
       jy=hy*2*px.value.y
@@ -584,26 +559,24 @@ export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, curr
       taaFrame++
     }
     jitterNDC.value.set(jx,jy)
-    const activeFrame=useTRAA?frame1x:frameMSAA
-    renderer.setRenderTarget(activeFrame)
+    renderer.setRenderTarget(frame)
     renderer.render(world.scene,camera)
     pe[8]=0; pe[9]=0
 
     renderer.setRenderTarget(linearZ)
-    ;(useTRAA?resolveZ1x:resolveZMSAA).render(renderer)
+    resolveZ.render(renderer)
     renderer.setRenderTarget(aoRT)
     aoPass.render(renderer)
     if(after){
-      dryTex.value=activeFrame.texture
       reflected.draw(renderer,world.scene,camera,timeU.value)
       renderer.setRenderTarget(flooded)
       water.render(renderer)
     }
     renderer.setRenderTarget(rays)
     volume.render(renderer)
-    const rawRadiance=after?flooded:activeFrame
+    const rawRadiance=after?flooded:frame
     let radiance=rawRadiance
-    if(useTRAA && singleEra){
+    if(singleEra){
       const histSrc=taaHistory[taaIndex]
       const histDst=taaHistory[1-taaIndex]
       taaCurTex.value=rawRadiance.texture
@@ -631,16 +604,9 @@ export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, curr
   }
 
   return {
-    get aa(){return aaMode},
-    setAA(mode:AAMode){
-      if(aaMode===mode)return
-      aaMode=mode
-      syncAATargets()
-    },
     resize(w:number,h:number) {
       const scale=Math.min(1.6,window.devicePixelRatio,Math.sqrt(3500000/(w*h)))
       const width=Math.ceil(w*scale), height=Math.ceil(h*scale)
-      curW=width; curH=height
       renderer.setSize(width,height,false)
       px.value.set(1/width,1/height)
       res.value.set(width,height)
@@ -649,8 +615,8 @@ export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, curr
       aoRes.value.set(aoW,aoH)
       aoMaxCoord.value.set(aoW-1,aoH-1)
       aoRT.setSize(aoW,aoH)
-      for(const rt of [linearZ,present,ruins,flooded])rt.setSize(width,height)
-      syncAATargets()
+      for(const rt of [frame,linearZ,present,ruins,flooded,...taaHistory])rt.setSize(width,height)
+      taaLastEra=-1
       reflected.track.setSize(Math.ceil(width*.75),Math.ceil(height*.75))
       reflected.puddle.setSize(Math.ceil(width*.54),Math.ceil(height*.54))
       const raysW=Math.ceil(width/4), raysH=Math.ceil(height/4)
@@ -660,7 +626,7 @@ export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, curr
       blur.forEach((rt,i)=>rt.setSize(Math.max(1,width>>(i+1)),Math.max(1,height>>(i+1))))
     },
     async prepare(progress:(step:number)=>void){
-      renderer.setRenderTarget(aaMode==='traa'?frame1x:frameMSAA)
+      renderer.setRenderTarget(frame)
       const canvases=uploadCanvases(renderer,current.scene)
       await renderer.compileAsync(current.scene,camera)
       await renderer.compileAsync(future.scene,camera)
