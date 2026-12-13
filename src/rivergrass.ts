@@ -1,15 +1,16 @@
 import * as T from 'three'
+import { cos, positionLocal, sin, uv, vec3 } from 'three/tsl'
 import { random } from './parts'
 import { yieldPage } from './startup'
+import { breeze } from './patina'
 
 // Flexible leaves of pondweed growing between the sleepers. Bend the tips
 // along the track, keep the root end tucked below the uneven ballast.
-export const current=/*glsl*/`
-  float t=uv.y*uv.y;
-  float phase=position.z*2.1+breeze*1.66+position.x*.71;
-  transformed.x+=.032*t*sin(phase);
-  transformed.z+=.046*t*cos(phase*.75);
-`
+export function currentTSL(){
+  const t=uv().y.mul(uv().y)
+  const phase=positionLocal.z.mul(2.1).add(breeze.mul(1.66)).add(positionLocal.x.mul(.71))
+  return positionLocal.add(vec3(t.mul(.032).mul(sin(phase)),0,t.mul(.046).mul(cos(phase.mul(.75)))))
+}
 
 export async function riverGrass(root:T.Group){
   const rng=random(401238)

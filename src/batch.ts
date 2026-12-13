@@ -40,8 +40,8 @@ async function combine(batch:Batch) {
       normals[idx+1]=Math.round(v.y*32767)
       normals[idx+2]=Math.round(v.z*32767)
       if(tint) {
-        uv[(base+j)*2]=r
-        uv[(base+j)*2+1]=metal
+        uv[(base+j)*2]=Math.round(r*25.5)
+        uv[(base+j)*2+1]=Math.round(metal*25.5)
       } else if(st) {
         uv[(base+j)*2]=st.getX(j)
         uv[(base+j)*2+1]=st.getY(j)
@@ -71,7 +71,7 @@ async function combine(batch:Batch) {
   geo.setIndex(new T.BufferAttribute(index,1))
   geo.setAttribute('position',new T.BufferAttribute(positions,3))
   geo.setAttribute('normal',new T.BufferAttribute(normals,3,true))
-  geo.setAttribute('uv',new T.BufferAttribute(uv,2))
+  geo.setAttribute('uv',new T.BufferAttribute(uv,2,tint))
   if(colors) geo.setAttribute('color',new T.BufferAttribute(colors,3,tint))
   return new T.Mesh(geo,material)
 }

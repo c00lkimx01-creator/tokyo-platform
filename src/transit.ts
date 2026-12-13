@@ -1,4 +1,5 @@
 import { MathUtils, Vector4 } from 'three'
+import { uniform } from 'three/tsl'
 import { nose, trainSpeed } from './daylight'
 
 // One crossing per playthrough. The clock for the train can stop while the
@@ -16,7 +17,7 @@ export const transit={
   impactZ:0,
   future:false,
   manual:false,
-  age:{value:0},
+  age:uniform(0),
   // Manual travel takes priority, including during a crossing. Travelling
   // back leaves the train timetable running without rearming the event.
   travel(){
@@ -26,8 +27,8 @@ export const transit={
   },
   // Uniform shared by the station, sky, particles and lens.
   // x: seconds from crossing, y: loss of daylight, z: disk size, w: crossing Z.
-  field:{value:new Vector4(-1,0,0,0)},
-  velocity:{value:trainSpeed},
+  field:uniform(new Vector4(-1,0,0,0)),
+  velocity:uniform(trainSpeed),
   restart(){
     this.future=false
     this.manual=false

@@ -1,42 +1,43 @@
 import * as T from 'three'
-import { rippleGLSL } from './ripples'
+import type { WebGPURenderer } from 'three/webgpu'
+import {
+  Break, Fn, If, Loop, abs, bool, clamp, cubeTexture, dot, exp, float, length,
+  mat3, max, min, mix, normalize, pow, reflect, refract, select, smoothstep,
+  texture, transpose, vec2, vec3, vec4
+} from 'three/tsl'
+import { createRippleTSL } from './ripples'
 import { reflectionBounds } from './reflectionBounds'
-import { shoreGLSL, trackLevel, puddleLevel, waterExtinction, reflectionFloor, waterSSR } from './waterline'
+import { trackLevel, puddleLevel, waterExtinction, reflectionFloor, waterSSR, waterMarginTSL } from './waterline'
 
 // Each mirror has its own parallax and clipping height. The lower one can
 // see the platform retaining wall and the old train's undercarriage.
-export function reflectionView(bank:T.DataTexture){
+export function reflectionView(bank:T.DataTexture, _useRG11B10:boolean){
   let bounds:ReturnType<typeof reflectionBounds>|undefined
   const mirror=new T.PerspectiveCamera()
-  const track=new T.WebGLRenderTarget(1,1,{format:T.RGBFormat,type:T.UnsignedInt101111Type})
+  const opts={format:T.RGBAFormat,type:T.HalfFloatType}
+  const track=new T.RenderTarget(1,1,opts)
   const puddle=track.clone()
-  const trackMirror:T.IUniform<T.Texture|null>={value:null}
-  const puddleMirror:T.IUniform<T.Texture|null>={value:null}
+  const trackMirror=texture(track.texture)
+  const puddleMirror=texture(puddle.texture)
   return {
     track,puddle,
-    uniforms:{waterSSR,trackMirror,puddleMirror},
-    draw(renderer:T.WebGLRenderer, scene:T.Scene, camera:T.PerspectiveCamera,time:number){
-      // Leave unused samplers empty. Three allocates each target on its first
-      // visible planar frame and can reuse it on subsequent switches.
-      if(waterSSR.value){
-        trackMirror.value=puddleMirror.value=null
-        return
-      }
+    trackMirror,puddleMirror,
+    draw(renderer:WebGPURenderer, scene:T.Scene, camera:T.PerspectiveCamera,time:number){
+      if(waterSSR.value) return
       const visible=bounds??=reflectionBounds(bank)
       mirror.copy(camera,false)
       const q=camera.quaternion
       mirror.quaternion.set(-q.x,q.y,-q.z,q.w)
-      function reflect(level:number,texture:T.WebGLRenderTarget){
+      function reflectPass(level:number,target:T.RenderTarget){
         mirror.position.y=2*level-camera.position.y
-        if(!visible(mirror,texture,level,time))return null
+        if(!visible(mirror,target,level,time))return
         reflectionFloor.value=level
-        renderer.setRenderTarget(texture)
+        renderer.setRenderTarget(target)
         renderer.render(scene,mirror)
-        return texture.texture
       }
       try{
-        trackMirror.value=reflect(trackLevel,track)
-        puddleMirror.value=reflect(puddleLevel,puddle)
+        reflectPass(trackLevel,track)
+        reflectPass(puddleLevel,puddle)
       }finally{
         reflectionFloor.value=-1000
       }
@@ -44,147 +45,172 @@ export function reflectionView(bank:T.DataTexture){
   }
 }
 
-export const shallows=/*glsl*/`
-  ${shoreGLSL}
-  ${rippleGLSL}
-  uniform sampler2D dry,trackMirror,puddleMirror,erosion;
-  uniform bool waterSSR;
-  uniform samplerCube stationProbe;
-  uniform highp sampler2DShadow shadowTex;
-  uniform mat4 worldToSun;
-  const float trackLevel=${trackLevel};
-  const float puddleLevel=${puddleLevel};
-  const vec3 extinction=vec3(${waterExtinction.toArray().join(',')});
+export type WaterPassInputs={
+  st:any
+  point:(u:any)=>any
+  contact:(pixel:any,u:any,p:any)=>any
+  rtUV:(u:any)=>any
+  cameraWorld:any
+  projScale:any
+  sunDir:any
+  shadowTex:any
+  worldToSun:any
+  time:any
+  erosion:T.Texture
+  bank:T.Texture
+  waves:T.Texture
+  steps:T.Vector3[]
+  trackMirror:any
+  puddleMirror:any
+  stationProbe:T.Texture
+  dry:any
+}
 
-  vec2 projectView(vec3 v){
-    return .5+.5*v.xy/(max(-v.z,.001)*vec2(unproject[0][0],unproject[1][1]));
+export function createShallowsTSL(inp:WaterPassInputs){
+  const {
+    st,point,contact,rtUV,cameraWorld,projScale,sunDir,shadowTex,worldToSun,
+    time,erosion,bank,waves,steps,trackMirror,puddleMirror,stationProbe,dry
+  }=inp
+  const lod0=float(0)
+  const {waterSlope,caustic}=createRippleTSL(waves,steps,time)
+  const extinction=vec3(waterExtinction.x,waterExtinction.y,waterExtinction.z)
+  const camRot:any=mat3(cameraWorld)
+  const camRotInv:any=transpose(camRot)
+
+  const projectView=(v:any)=>v.xy.div(max(v.z.negate(),.001).mul(projScale)).mul(.5).add(.5)
+
+  const sampleShadow=(worldPos:any)=>{
+    const sc=worldToSun.mul(vec4(worldPos,1)).xyz
+    return shadowTex.sample(vec2(sc.x,sc.y.oneMinus())).compare(sc.z)
   }
 
   // Trace both water levels against the same pre-water HDR frame. The summer
   // probe fills in off-screen rays and surfaces hidden from the main camera.
-  vec3 screenReflection(vec3 origin,vec3 reflected){
-    vec3 fallback=textureLod(stationProbe,reflected,.95).rgb;
-    if(reflected.y<=0.)return fallback;
-    vec3 dir=reflected*mat3(cameraWorld);
-    float last=0.;
-    bool inFront=true;
-    for(int i=1;i<=40;i++){
-      // Short steps next to the waterline, expanding out to about 59 metres.
-      float j=float(i);
-      float t=.018+j*(.042+j*(.011+j*.00062));
-      vec3 q=origin+dir*t;
-      if(q.z>=-.05)break;
-      vec2 uv=projectView(q);
-      if(any(lessThan(uv,vec2(0.)))||any(greaterThan(uv,vec2(1.))))break;
-      float gap=point(uv).z-q.z;
-      if(inFront && gap>=0.){
-        // Refine only front-to-back crossings. Reject depth jumps at
-        // silhouettes instead of stretching the foreground over the water.
-        float lo=last,hi=t;
-        for(int k=0;k<5;k++){
-          float mid=(lo+hi)*.5;
-          vec3 samplePos=origin+dir*mid;
-          vec2 sampleUV=projectView(samplePos);
-          float dz=point(sampleUV).z-samplePos.z;
-          if(dz>=0.){
-            hi=mid;
-            uv=sampleUV;
-            gap=dz;
-          }else lo=mid;
-        }
-        float thickness=.04-.012*(origin.z+dir.z*hi);
-        if(gap<thickness){
-          vec2 edge=min(uv,1.-uv);
-          float weight=smoothstep(.003,.054,min(edge.x,edge.y))*(1.-smoothstep(thickness*.24,thickness,gap));
-          return mix(fallback,textureLod(dry,uv,0.).rgb,weight);
-        }
-      }
-      inFront=gap<0.;
-      last=t;
-    }
-    return fallback;
-  }
+  const screenReflection=Fn(([origin,reflected]:[any,any])=>{
+    const fallback=cubeTexture(stationProbe as T.CubeTexture,reflected,float(.95)).rgb.toVar()
+    const out=fallback.toVar()
+    If(reflected.y.greaterThan(0),()=>{
+      const dir:any=vec3(camRotInv.mul(reflected))
+      const last=float(0).toVar()
+      const inFront=bool(true).toVar()
+      Loop(40,({i})=>{
+        // Short steps next to the waterline, expanding out to about 59 metres.
+        const j=float(i).add(1)
+        const t=float(.018).add(j.mul(float(.042).add(j.mul(float(.011).add(j.mul(.00062))))))
+        const q=origin.add(dir.mul(t))
+        If(q.z.greaterThanEqual(-.05),()=>{Break()})
+        const uv=projectView(q).toVar()
+        If(uv.x.lessThan(0).or(uv.y.lessThan(0)).or(uv.x.greaterThan(1)).or(uv.y.greaterThan(1)),()=>{Break()})
+        const gap=point(uv).z.sub(q.z).toVar()
+        If(inFront.and(gap.greaterThanEqual(0)),()=>{
+          // Refine only front-to-back crossings. Reject depth jumps at
+          // silhouettes instead of stretching the foreground over the water.
+          const lo=last.toVar(), hi=t.toVar()
+          Loop(5,()=>{
+            const mid=lo.add(hi).mul(.5)
+            const samplePos=origin.add(dir.mul(mid))
+            const sampleUV=projectView(samplePos)
+            const dz=point(sampleUV).z.sub(samplePos.z)
+            If(dz.greaterThanEqual(0),()=>{
+              hi.assign(mid)
+              uv.assign(sampleUV)
+              gap.assign(dz)
+            }).Else(()=>{
+              lo.assign(mid)
+            })
+          })
+          const thickness=float(.04).sub(origin.z.add(dir.z.mul(hi)).mul(.012))
+          If(gap.lessThan(thickness),()=>{
+            const edge:any=min(uv,uv.oneMinus())
+            const weight=smoothstep(.003,.054,min(edge.x,edge.y)).mul(smoothstep(thickness.mul(.24),thickness,gap).oneMinus())
+            out.assign(mix(fallback,dry.sample(rtUV(uv)).level(lod0).rgb,weight))
+            Break()
+          })
+        })
+        inFront.assign(gap.lessThan(0))
+        last.assign(t)
+      })
+    })
+    return out
+  })
 
-  void main(){
-    vec3 p=point(st);
-    vec3 delta=mat3(cameraWorld)*p;
-    vec3 eye=cameraWorld[3].xyz;
-    vec3 bottom=eye+delta;
-    bool flooded=bottom.y<trackLevel;
-    float level=flooded?trackLevel:puddleLevel;
-    float d=(level-eye.y)/min(delta.y,-.0001);
-    vec3 hit=eye+delta*d;
-    vec2 xz=hit.xz;
-    vec2 loc=abs(xz);
-    float wet=0.;
-    if(flooded){
-      bool stairs=loc.x<.96 && hit.z< -12. && hit.z> -19.5;
-      if(loc.x<8.35 && loc.y<177. && (loc.x>4.25 || loc.y>54. || stairs))wet=1.;
-    }else if(bottom.y<level && bottom.y>-.014 && loc.x<4.25 && loc.y<54.){
-      wet=smoothstep(-.018,.026,waterMargin(xz));
-    }
-    if(wet<=0.){
-      gl_FragColor=vec4(contact(texture2D(dry,st).rgb,st,p),max(1.,-p.z));
-      return;
-    }
+  return Fn(()=>{
+    const p:any=point(st).toVar()
+    const delta:any=vec3(camRot.mul(p)).toVar()
+    const eye:any=cameraWorld.mul(vec4(0,0,0,1)).xyz
+    const bottom:any=eye.add(delta)
+    const flooded=bottom.y.lessThan(trackLevel)
+    const level=select(flooded,float(trackLevel),float(puddleLevel))
+    const d=level.sub(eye.y).div(min(delta.y,-.0001))
+    const hit:any=eye.add(delta.mul(d))
+    const xz:any=hit.xz
+    const loc:any=abs(xz)
+    // Sample bank texture outside non-uniform branch for WGSL uniformity.
+    const puddleMargin=waterMarginTSL(bank,xz)
+    const stairs=loc.x.lessThan(.96).and(hit.z.lessThan(-12)).and(hit.z.greaterThan(-19.5))
+    const inChannel=loc.x.lessThan(8.35).and(loc.y.lessThan(177)).and(loc.x.greaterThan(4.25).or(loc.y.greaterThan(54)).or(stairs))
+    const inPuddle=bottom.y.lessThan(level).and(bottom.y.greaterThan(-.014)).and(loc.x.lessThan(4.25)).and(loc.y.lessThan(54))
+    const wet=select(flooded,select(inChannel,float(1),float(0)),select(inPuddle,smoothstep(-.018,.026,puddleMargin),float(0))).toVar()
 
-    vec3 ray=normalize(delta);
-    float range=length(eye-hit);
-    vec2 slope=waterSlope(xz,flooded)*(1.-.83*smoothstep(6.,25.,range));
-    vec3 n=normalize(vec3(slope.x,1.,slope.y));
-    vec3 reflected=reflect(ray,n);
-    vec3 reflection;
-    if(waterSSR){
-      reflection=screenReflection(p*d,reflected);
-    }else{
-      vec2 ruv=projectView((reflected*vec3(1.,-1.,1.))*mat3(cameraWorld));
-      ruv.y=1.-ruv.y;
-      reflection=flooded?textureLod(trackMirror,ruv,0.).rgb:textureLod(puddleMirror,ruv,0.).rgb;
-    }
-    float incidence=clamp(dot(n,-ray),0.,1.);
-    float fresnel=.024+.957*pow(1.-incidence,4.7);
-    vec3 uv=(worldToSun*vec4(hit+vec3(0.,.019,0.),1.)).xyz;
-    float sun=texture(shadowTex,uv);
-    vec3 water;
-    if(flooded){
-      // A continuous reference plane avoids splitting a rail into two images
-      // at its depth discontinuity. Reject lookups crossing the waterline.
-      vec3 refracted=refract(ray,n,.751);
-      float path=.69/max(-refracted.y,.3);
-      vec2 bent=mix(st,projectView((hit+refracted*path-eye)*mat3(cameraWorld)),.24)+slope*.116;
-      vec3 candidate=point(bent);
-      vec3 wetPoint=eye+mat3(cameraWorld)*candidate;
-      bool inside=min(bent.x,bent.y)>.001 && max(bent.x,bent.y)<.999;
-      if(!inside || wetPoint.y>=level || abs(wetPoint.x)>8.36){
-        bent=st;
-        candidate=p;
-        wetPoint=bottom;
-      }
-      // Both the texture and its contact shadows follow the refracted ray.
-      // Caustic light modulates the albedo so even the bright filaments carry
-      // the colour of rusty iron, wood or leaves instead of bleaching them.
-      vec3 bed=contact(texture2D(dry,bent).rgb,bent,candidate);
-      float depth=clamp(level-wetPoint.y,0.,2.);
-      float ct=caustic(wetPoint.xz+depth*sunDir.xz*.72);
-      float lit=texture(shadowTex,(worldToSun*vec4(wetPoint+vec3(0.,.045,0.),1.)).xyz);
-      float shimmer=min(2.6,ct*1.43)*lit*smoothstep(0.,.34,depth);
-      bed*=.93+shimmer;
-      vec3 trans=exp(-extinction*depth/max(-refracted.y,.3));
-      float tint=texture2D(erosion,xz*.123).r;
-      vec3 scatter=mix(vec3(.009,.153,.205),vec3(.016,.47,.54),sun);
-      scatter*=mix(vec3(.86,1.17,.83),vec3(.81,.82,1.17),tint);
-      vec3 transmitted=bed*trans+scatter*(1.-trans)*(.74+.49*shimmer);
-      float amount=min(.94,.047+.86*fresnel);
-      water=mix(transmitted,reflection*vec3(.88,.99,1.04),amount);
-    }else{
-      // Shallow runoff has essentially no optical path through coloured water.
-      vec3 slab=contact(texture2D(dry,st).rgb,st,p);
-      vec3 film=mix(slab*vec3(.53,.59,.61),reflection,min(.96,.25+.95*fresnel));
-      water=mix(slab,film,wet);
-    }
-    float spec=max(dot(reflected,sunDir),0.);
-    water+=vec3(1.,.99,.91)*sun*wet*(17.*pow(spec,1860.)+.67*pow(spec,140.));
-    water=mix(water,vec3(.255,.529,.83),1.-exp(-.000045*range*range));
-    gl_FragColor=vec4(water,max(1.,-p.z*d));
-  }
-`
+    const outColor=vec4(0).toVar()
+    If(wet.lessThanEqual(0),()=>{
+      outColor.assign(vec4(contact(dry.sample(rtUV(st)).level(lod0).rgb,st,p),max(1,p.z.negate())))
+    }).Else(()=>{
+      const ray:any=normalize(delta)
+      const range=length(eye.sub(hit))
+      const slope=waterSlope(xz,flooded).mul(smoothstep(6,25,range).mul(.83).oneMinus())
+      const n:any=normalize(vec3(slope.x,1,slope.y))
+      const reflected:any=reflect(ray,n)
+      const reflection=vec3(0).toVar()
+      If(waterSSR,()=>{
+        reflection.assign(screenReflection(p.mul(d),reflected))
+      }).Else(()=>{
+        const ruv0=projectView(vec3(camRotInv.mul(reflected.mul(vec3(1,-1,1)))))
+        const ruv=rtUV(vec2(ruv0.x,ruv0.y.oneMinus()))
+        reflection.assign(select(flooded,trackMirror.sample(ruv).level(lod0).rgb,puddleMirror.sample(ruv).level(lod0).rgb))
+      })
+      const incidence=clamp(dot(n,ray.negate()),0,1)
+      const fresnel=float(.024).add(pow(incidence.oneMinus(),4.7).mul(.957))
+      const sun=sampleShadow(hit.add(vec3(0,.019,0)))
+      const water=vec3(0).toVar()
+      If(flooded,()=>{
+        // A continuous reference plane avoids splitting a rail into two images
+        // at its depth discontinuity. Reject lookups crossing the waterline.
+        const refracted:any=refract(ray,n,.751)
+        const path=float(.69).div(max(refracted.y.negate(),.3))
+        const bent=mix(st,projectView(vec3(camRotInv.mul(hit.add(refracted.mul(path)).sub(eye)))),.24).add(slope.mul(.116)).toVar()
+        const candidate:any=point(bent).toVar()
+        const wetPoint:any=eye.add(vec3(camRot.mul(candidate))).toVar()
+        const inside=min(bent.x,bent.y).greaterThan(.001).and(max(bent.x,bent.y).lessThan(.999))
+        If(inside.not().or(wetPoint.y.greaterThanEqual(level)).or(abs(wetPoint.x).greaterThan(8.36)),()=>{
+          bent.assign(st)
+          candidate.assign(p)
+          wetPoint.assign(bottom)
+        })
+        const bed=contact(dry.sample(rtUV(bent)).level(lod0).rgb,bent,candidate).toVar()
+        const depth=clamp(level.sub(wetPoint.y),0,2)
+        const ct=caustic(wetPoint.xz.add(sunDir.xz.mul(depth).mul(.72)))
+        const lit=sampleShadow(wetPoint.add(vec3(0,.045,0)))
+        const shimmer=min(2.6,ct.mul(1.43)).mul(lit).mul(smoothstep(0,.34,depth))
+        bed.mulAssign(float(.93).add(shimmer))
+        const trans=exp(extinction.negate().mul(depth).div(max(refracted.y.negate(),.3)))
+        const tint=texture(erosion,xz.mul(.123)).level(lod0).r
+        const scatter=mix(vec3(.009,.153,.205),vec3(.016,.47,.54),sun)
+          .mul(mix(vec3(.86,1.17,.83),vec3(.81,.82,1.17),tint))
+        const transmitted=bed.mul(trans).add(scatter.mul(trans.oneMinus()).mul(float(.74).add(shimmer.mul(.49))))
+        const amount=min(.94,float(.047).add(fresnel.mul(.86)))
+        water.assign(mix(transmitted,reflection.mul(vec3(.88,.99,1.04)),amount))
+      }).Else(()=>{
+        // Shallow runoff has essentially no optical path through coloured water.
+        const slab=contact(dry.sample(rtUV(st)).level(lod0).rgb,st,p)
+        const film=mix(slab.mul(vec3(.53,.59,.61)),reflection,min(.96,float(.25).add(fresnel.mul(.95))))
+        water.assign(mix(slab,film,wet))
+      })
+      const spec=max(dot(reflected,sunDir),0)
+      water.addAssign(vec3(1,.99,.91).mul(sun).mul(wet).mul(pow(spec,1860).mul(17).add(pow(spec,140).mul(.67))))
+      water.assign(mix(water,vec3(.255,.529,.83),exp(range.mul(range).mul(-.000045)).oneMinus()))
+      outColor.assign(vec4(water,max(1,p.z.negate().mul(d))))
+    })
+    return outColor
+  })()
+}

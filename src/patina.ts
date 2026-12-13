@@ -1,7 +1,12 @@
 import * as T from 'three'
+import {
+  If, abs, clamp, cos, cross, dFdx, dFdy, dot, float, fract, max, min, mix,
+  normalWorldGeometry, normalize, positionLocal, positionView, pow, select, sign, sin,
+  smoothstep, step, texture, uniform, uv, vec2, vec3
+} from 'three/tsl'
 import { random } from './parts'
 import { surface } from './surface'
-import { bankTexture } from './waterline'
+import { bankTexture, waterMarginTSL } from './waterline'
 import { waveTexture } from './ripples'
 import { yieldPage } from './startup'
 
@@ -58,106 +63,119 @@ async function decayMap(){
   return tex
 }
 
-export const breeze={value:0}
+export const breeze=uniform(0)
 // Generate the procedural fields while the compressed surfaces are in flight.
 export async function ageMaps(surfaces:Promise<void>){
   const [erosion,bank,waves]=await Promise.all([decayMap(),bankTexture(),waveTexture(),surfaces])
   return {
-    erosion:{value:erosion},bank:{value:bank},waves:{value:waves},breeze,
-    oxide:{value:surface('rusty_metal_04')},moss:{value:surface('concrete_moss')},litter:{value:surface('forest_floor')}
+    erosion,bank,waves,breeze,
+    oxide:surface('rusty_metal_04'),moss:surface('concrete_moss'),litter:surface('forest_floor')
   }
 }
 
-export const agedSurface=/*glsl*/`
-  vec3 direction=abs(transformNormalByInverseViewMatrix(nonPerturbedNormal,viewMatrix));
-  vec2 q=direction.y>.68?atStation.xz:vec2(direction.x>.7?atStation.z:atStation.x,-atStation.y);
-  float elevation=abs(atStation.y);
-  float horizontal=step(.68,direction.y);
-  float atGround=1.-smoothstep(.05,.89,elevation);
-  float stain=texture2D(erosion,q*.143).r;
-  vec3 detail=texture2D(erosion,q*.851).rgb;
-  float runs=texture2D(erosion,q*vec2(2.64,.149)).r;
-  float grainWear=texture2D(aggregate,q*.7).r;
-  vec3 mossColor=texture2D(moss,q*.39).rgb*vec3(1.08,1.77,.94);
-  vec3 velvet=vec3(.098,.233,.019)*(.26+detail.r*.85+grainWear*2.24);
-  mossColor=mix(mossColor,velvet,.43);
-  float shadeMap=stain*.58+detail.r*.35+runs*.26+.076*detail.b+.052+grainWear*.63;
-  float seam=texture2D(erosion,q*.151).g;
-  vec3 rust=texture2D(oxide,q*vec2(.445,.42)).rgb;
-  float worn=smoothstep(.47,.99,shadeMap);
-  vec3 original=diffuseColor.rgb;
-  float solid=smoothstep(.08,.52,metalnessFactor);
-  vec3 faded=mix(original,vec3(dot(original,vec3(.26,.6,.14))),.43);
-  faded=pow(max(faded,vec3(.001)),vec3(.84))*vec3(.89,.93,.887);
-  float corrosion=clamp(.07+.84*solid+.26*step(2.8,atStation.y),0.,.89);
-  float paintLoss=smoothstep(.77,1.08,shadeMap+.078*solid);
-  #ifdef NAME_PLATE
-    paintLoss*=.47;
-    corrosion=.3;
-    faded*=1.14;
-  #endif
-  vec3 scaleColor=mix(vec3(.115,.124,.103)*(grainWear*4.+.5),rust,corrosion);
-  diffuseColor.rgb=mix(faded,scaleColor,paintLoss*.94);
-  diffuseColor.rgb*=clamp(.89+.22*grainWear+.26*detail.r-.35*worn-.25*seam,.14,1.05);
-  float matGrowth=smoothstep(.92,1.21,shadeMap+atGround*.348+horizontal*.141);
-  vec3 patina=mix(diffuseColor.rgb,mossColor,matGrowth*.94);
+export type AgeMaps=Awaited<ReturnType<typeof ageMaps>>
+
+export function agedSurfaceTSL(
+  atStation:any,
+  diffuseRGB:any,
+  roughnessVar:any,
+  metalnessVar:any,
+  weather:AgeMaps,
+  aggregate:T.Texture,
+  walkway:boolean,
+  namePlate:boolean
+){
+  const direction=abs(normalWorldGeometry).toVar()
+  const sideQ=select(direction.x.greaterThan(.7),vec2(atStation.z,atStation.y.negate()),vec2(atStation.x,atStation.y.negate()))
+  const q=select(direction.y.greaterThan(.68),atStation.xz,sideQ).toVar()
+  const elevation=abs(atStation.y)
+  const horizontal=step(.68,direction.y)
+  const atGround=smoothstep(.05,.89,elevation).oneMinus()
+  const stain=texture(weather.erosion,q.mul(.143)).r.toVar()
+  const detail=texture(weather.erosion,q.mul(.851)).rgb.toVar()
+  const runs=texture(weather.erosion,q.mul(vec2(2.64,.149))).r.toVar()
+  const grainWear=texture(aggregate,q.mul(.7)).r.toVar()
+  const mossBase=texture(weather.moss,q.mul(.39)).rgb.mul(vec3(1.08,1.77,.94))
+  const velvet=vec3(.098,.233,.019).mul(float(.26).add(detail.r.mul(.85)).add(grainWear.mul(2.24)))
+  const mossColor=mix(mossBase,velvet,.43).toVar()
+  const shadeMap=stain.mul(.58).add(detail.r.mul(.35)).add(runs.mul(.26)).add(detail.b.mul(.076)).add(.052).add(grainWear.mul(.63)).toVar()
+  const seam=texture(weather.erosion,q.mul(.151)).g.toVar()
+  const rust=texture(weather.oxide,q.mul(vec2(.445,.42))).rgb.toVar()
+  const worn=smoothstep(.47,.99,shadeMap)
+  const original=diffuseRGB.toVar()
+  const solid=smoothstep(.08,.52,metalnessVar).toVar()
+  const fadedBase=mix(original,vec3(dot(original,vec3(.26,.6,.14))),.43)
+  const faded=pow(max(fadedBase,vec3(.001)),vec3(.84)).mul(vec3(.89,.93,.887)).toVar()
+  const corrosion=clamp(float(.07).add(solid.mul(.84)).add(step(2.8,atStation.y).mul(.26)),0,.89).toVar()
+  const paintLoss=smoothstep(.77,1.08,shadeMap.add(solid.mul(.078))).toVar()
+  if(namePlate){
+    paintLoss.mulAssign(.47)
+    corrosion.assign(.3)
+    faded.mulAssign(1.14)
+  }
+  const scaleColor=mix(vec3(.115,.124,.103).mul(grainWear.mul(4).add(.5)),rust,corrosion)
+  const baseCol=mix(faded,scaleColor,paintLoss.mul(.94)).mul(
+    clamp(float(.89).add(grainWear.mul(.22)).add(detail.r.mul(.26)).sub(worn.mul(.35)).sub(seam.mul(.25)),.14,1.05)
+  )
+  const matGrowth=smoothstep(.92,1.21,shadeMap.add(atGround.mul(.348)).add(horizontal.mul(.141)))
+  const patina=mix(baseCol,mossColor,matGrowth.mul(.94)).toVar()
   // Retain the scanned gravel and the rust beneath the water. Wet streaks
   // spread along the ties, algae accumulate between clips and stones.
-  // Both retaining walls lie exactly on the channel limits. Interpolated
-  // world positions can straddle either limit even on a single flat face.
-  float xTrack=abs(atStation.x);
-  float bankDistance=min(xTrack-4.25,8.35-xTrack);
-  float trackWeight=smoothstep(.002,.03,bankDistance);
-  if(trackWeight>0. && atStation.y< -1.07){
-    float gauge=abs(xTrack-5.99);
-    vec3 track;
-    float algae=smoothstep(.54,.87,.66*detail.r+.41*stain+.22*grainWear);
-    if(abs(gauge-.5675)<.083 && atStation.y> -1.27){
-      vec3 steel=mix(vec3(.17,.062,.019),vec3(.51,.24,.078),.66*detail.r+.24*detail.b);
-      track=mix(steel,rust,.48)*(.74+grainWear+.24*stain);
-    }else{
-      float tie=step(abs(fract(atStation.z/.625)-.5),.199)*step(gauge,1.045);
-      vec3 stone=original*vec3(1.47,1.34,1.14);
-      vec3 timber=mix(original*vec3(1.37,1.01,.76),rust,.18)*(.58+.66*runs+.16*detail.b);
-      track=mix(stone,timber,tie);
-      track=mix(track,mossColor*vec3(.84,1.17,.71),algae*.72);
-    }
-    patina=mix(patina,track,trackWeight);
-  }
-  float relief=grainWear*.002+.0014*detail.r+.00085*paintLoss-seam*.002;
-  metalnessFactor*=.24*(1.-paintLoss);
-  roughnessFactor=clamp(.66+detail.r*.27-.14*solid,.47,1.);
-  #ifdef WALKWAY
+  const xTrack=abs(atStation.x)
+  const bankDistance=min(xTrack.sub(4.25),float(8.35).sub(xTrack))
+  const trackWeight=smoothstep(.002,.03,bankDistance)
+  If(trackWeight.greaterThan(0).and(atStation.y.lessThan(-1.07)),()=>{
+    const gauge=abs(xTrack.sub(5.99))
+    const algae=smoothstep(.54,.87,detail.r.mul(.66).add(stain.mul(.41)).add(grainWear.mul(.22)))
+    const isRail=abs(gauge.sub(.5675)).lessThan(.083).and(atStation.y.greaterThan(-1.27))
+    const steel=mix(vec3(.17,.062,.019),vec3(.51,.24,.078),detail.r.mul(.66).add(detail.b.mul(.24)))
+    const railTrack=mix(steel,rust,.48).mul(float(.74).add(grainWear).add(stain.mul(.24)))
+    const tie=step(abs(fract(atStation.z.div(.625)).sub(.5)),.199).mul(step(gauge,1.045))
+    const stone=original.mul(vec3(1.47,1.34,1.14))
+    const timber=mix(original.mul(vec3(1.37,1.01,.76)),rust,.18).mul(float(.58).add(runs.mul(.66)).add(detail.b.mul(.16)))
+    const bedTrack=mix(mix(stone,timber,tie),mossColor.mul(vec3(.84,1.17,.71)),algae.mul(.72))
+    patina.assign(mix(patina,select(isRail,railTrack,bedTrack),trackWeight))
+  })
+  const relief=grainWear.mul(.002).add(detail.r.mul(.0014)).add(paintLoss.mul(.00085)).sub(seam.mul(.002)).toVar()
+  metalnessVar.mulAssign(float(.24).mul(paintLoss.oneMinus()))
+  roughnessVar.assign(clamp(float(.66).add(detail.r.mul(.27)).sub(solid.mul(.14)),.47,1))
+  if(walkway){
     // Moss spreads from the waterline and the bases of the pillars.
-    float edge=abs(atStation.x);
-    float banks=1.-smoothstep(.21,1.23,min(edge,abs(edge-3.86)));
-    float margin=waterMargin(q);
-    float rim=1.-smoothstep(.015,.35,abs(margin));
-    float soil=stain*.57+detail.r*.46+grainWear*.69+.29*banks+.31*rim;
-    float growth=smoothstep(.623,.851,soil);
-    vec3 duff=texture2D(litter,q*.364).rgb;
-    vec3 ground=mix(mossColor,duff,smoothstep(.7,.95,stain)*.47);
-    float pool=smoothstep(-.022,.091,margin);
-    patina=mix(original*1.27*(.57+detail.r),ground,growth*(1.-.81*pool));
-    patina*=1.-.81*seam;
-    roughnessFactor=.9;
-    relief+=.006*growth+.006*dot(patina,vec3(.3,.62,.08))-.009*seam;
-    relief*=1.-.7*pool;
-  #endif
-  diffuseColor.rgb=patina;
-  // Screen-space surface gradient of the accumulations, measured in metres.
-  vec3 sx=dFdx(-vViewPosition),sy=dFdy(-vViewPosition);
-  vec3 rx=cross(sy,normal),ry=cross(normal,sx);
-  float det=dot(sx,rx);
-  vec3 grad=sign(det)*(dFdx(relief)*rx+dFdy(relief)*ry);
-  normal=normalize(normal-grad/max(abs(det),.000001));
-`
+    const edge=abs(atStation.x)
+    const banks=smoothstep(.21,1.23,min(edge,abs(edge.sub(3.86)))).oneMinus()
+    const margin=waterMarginTSL(weather.bank,q).toVar()
+    const rim=smoothstep(.015,.35,abs(margin)).oneMinus()
+    const soil=stain.mul(.57).add(detail.r.mul(.46)).add(grainWear.mul(.69)).add(banks.mul(.29)).add(rim.mul(.31))
+    const growth=smoothstep(.623,.851,soil)
+    const duff=texture(weather.litter,q.mul(.364)).rgb
+    const ground=mix(mossColor,duff,smoothstep(.7,.95,stain).mul(.47))
+    const pool=smoothstep(-.022,.091,margin)
+    patina.assign(mix(original.mul(1.27).mul(float(.57).add(detail.r)),ground,growth.mul(float(1).sub(pool.mul(.81)))))
+    patina.mulAssign(float(1).sub(seam.mul(.81)))
+    roughnessVar.assign(.9)
+    relief.addAssign(growth.mul(.006).add(dot(patina,vec3(.3,.62,.08)).mul(.006)).sub(seam.mul(.009)))
+    relief.mulAssign(float(1).sub(pool.mul(.7)))
+  }
+  diffuseRGB.assign(patina)
+  return relief
+}
 
-export const flutter=/*glsl*/`
-  float stem=fract(uv.y*2.);
-  float wave=sin(position.x*2.48+position.z*1.76+breeze*2.3);
-  float ripple=sin(position.z*4.61-breeze*4.1);
-  transformed.x+=stem*(wave*.014+ripple*.008);
-  transformed.y+=stem*wave*.006;
-  transformed.z+=stem*.012*cos(position.x+position.z+breeze*2.);
-`
+export function applyReliefNormalTSL(normalIn:any, relief:any){
+  // Screen-space surface gradient of the accumulations, measured in metres.
+  const sx=dFdx(positionView), sy=dFdy(positionView)
+  const rx=cross(sy,normalIn), ry=cross(normalIn,sx)
+  const det=dot(sx,rx)
+  const grad=sign(det).mul(rx.mul(dFdx(relief)).add(ry.mul(dFdy(relief))))
+  return normalize(normalIn.sub(grad.div(max(abs(det),.000001))))
+}
+
+export function flutterTSL(){
+  const stem=fract(uv().y.mul(2))
+  const wave=sin(positionLocal.x.mul(2.48).add(positionLocal.z.mul(1.76)).add(breeze.mul(2.3)))
+  const ripple=sin(positionLocal.z.mul(4.61).sub(breeze.mul(4.1)))
+  return positionLocal.add(vec3(
+    stem.mul(wave.mul(.014).add(ripple.mul(.008))),
+    stem.mul(wave.mul(.006)),
+    stem.mul(.012).mul(cos(positionLocal.x.add(positionLocal.z).add(breeze.mul(2))))
+  ))
+}

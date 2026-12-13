@@ -30,11 +30,11 @@ export function reflectionBounds(bank:T.DataTexture) {
   const smooth=T.MathUtils.smoothstep
   // The reflection pass uses exactly the original projection and texel
   // grid. Only trim pixels guaranteed to be outside the reflected footprint.
-  return (camera:T.Camera,rt:T.WebGLRenderTarget,level:number,time:number)=>{
+  return (camera:T.Camera,rt:T.RenderTarget,level:number,time:number)=>{
     const flooded=level===trackLevel
     camera.updateMatrixWorld()
     clip.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse)
-    frustum.setFromProjectionMatrix(clip,T.WebGLCoordinateSystem,camera.reversedDepth)
+    frustum.setFromProjectionMatrix(clip,T.WebGPUCoordinateSystem,camera.reversedDepth)
     const e=clip.elements
     const fx=camera.projectionMatrix.elements[0],fy=camera.projectionMatrix.elements[5]
     const minW=1/Math.hypot(1,1/fx,1/fy)
@@ -66,9 +66,9 @@ export function reflectionBounds(bank:T.DataTexture) {
     }
     if(right<=left||top<=bottom)return false
     const x=Math.max(0,Math.floor((left+1)*rt.width*.5)-2)
-    const y=Math.max(0,Math.floor((bottom+1)*rt.height*.5)-2)
+    const y=Math.max(0,Math.floor((1-top)*rt.height*.5)-2)
     const x1=Math.min(rt.width,Math.ceil((right+1)*rt.width*.5)+2)
-    const y1=Math.min(rt.height,Math.ceil((top+1)*rt.height*.5)+2)
+    const y1=Math.min(rt.height,Math.ceil((1-bottom)*rt.height*.5)+2)
     rt.scissor.set(x,y,x1-x,y1-y)
     rt.scissorTest=true
     return true

@@ -1,4 +1,5 @@
 import * as T from 'three'
+import { abs as tslAbs, float, select, texture, uniform, vec2 } from 'three/tsl'
 import { yieldPage } from './startup'
 
 // The platform datum is the top of the paving. Surface runoff is separated
@@ -6,8 +7,8 @@ import { yieldPage } from './startup'
 export const trackLevel=-.5
 export const puddleLevel=.008
 export const waterExtinction=new T.Vector3(.66,.28,.19)
-export const reflectionFloor={value:-1000}
-export const waterSSR={value:true}
+export const reflectionFloor=uniform(-1000)
+export const waterSSR=uniform(true)
 const width=384,length=4096
 const {sin,cos,abs,max,min}=Math
 
@@ -71,13 +72,11 @@ export async function bankTexture(){
   return map
 }
 
-export const shoreGLSL=/*glsl*/`
-  uniform sampler2D bank;
-  float waterMargin(vec2 p) {
-    if(abs(p.x)>4.25 || abs(p.y)>54.)return -.62;
-    return (texture2D(bank,p/vec2(8.5,108.)+.5).r-.5)*1.244;
-  }
-`
+export function waterMarginTSL(bank:T.Texture, p:any) {
+  const outside=tslAbs(p.x).greaterThan(4.25).or(tslAbs(p.y).greaterThan(54))
+  const uv=p.div(vec2(8.5,108)).add(.5)
+  return select(outside,float(-.62),texture(bank,uv).r.sub(.5).mul(1.244))
+}
 
 // World-space impulses persist when the camera turns away from a footprint.
 export const ripples=Array.from({length:6},()=>new T.Vector3(0,0,-10))

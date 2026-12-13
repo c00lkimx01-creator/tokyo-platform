@@ -6,10 +6,10 @@ const messages={
     canvas:'高円寺駅のホーム。クリックして開始。マウスで見回す。WASD で移動、Shift で早歩き、C でかがむ、T で時代を切り替え、R で最初から、M で消音、H で操作表示、Esc でマウスを解放。2126年は F で水面反射を切り替え。',
     nowTitle:'高円寺　17時24分 ｜ Kōenji, Tokyo',futureTitle:'高円寺　2126年の夏 ｜ Kōenji, Tokyo',
     now:'現代',future:'100年後',station:'高円寺',forward:'100年後へ',back:'現代に戻る',
-    webgl:'WebGL 2 を起動できません。ブラウザのハードウェア アクセラレーションを有効にしてください。',
+    webgpu:'WebGPU を起動できません。WebGPU 対応ブラウザとハードウェア アクセラレーションを有効にしてください。',
     hdr:'HDR 描画に対応した GPU が必要です。',
     lost:'描画の準備中に GPU との接続が切れました。ページを再読み込みしてください。',
-    compression:'圧縮テクスチャの表示には次の拡張機能が必要です。',
+    compression:'圧縮テクスチャの表示には次の機能が必要です。',
     load:'駅のデータを読み込めませんでした。ページを再読み込みしてください。'
   },
   en:{
@@ -17,16 +17,16 @@ const messages={
     canvas:'Kōenji Station platform. Click to start. Look around with the mouse. Use WASD to move, Shift to walk faster, C to crouch, T to switch years, R to restart, M to mute, H to show controls, and Esc to release the mouse. In 2126, press F to switch water reflections.',
     nowTitle:'Kōenji Station at 17:24 | Tokyo',futureTitle:'Kōenji Station in Summer 2126 | Tokyo',
     now:'Present day',future:'100 years later',station:'Kōenji',forward:'Travel to 2126',back:'Back to 2026',
-    webgl:'WebGL 2 could not start. Enable hardware acceleration in your browser.',
+    webgpu:'WebGPU could not start. Use a WebGPU-capable browser with hardware acceleration enabled.',
     hdr:'This scene requires a GPU that supports HDR rendering.',
     lost:'The graphics context was lost during startup. Reload the page to try again.',
-    compression:'Your GPU needs this extension to display compressed textures.',
+    compression:'Your GPU needs this feature to display compressed textures.',
     load:'Could not load the station. Reload the page to try again.'
   }
 }
 
 export class StartupError extends Error {
-  constructor(readonly reason:'webgl'|'hdr'|'compression'|'lost',readonly detail='',cause?:unknown){
+  constructor(readonly reason:'webgpu'|'hdr'|'compression'|'lost',readonly detail='',cause?:unknown){
     super(reason+' '+detail,{cause})
   }
 }

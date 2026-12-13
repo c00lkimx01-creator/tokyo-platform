@@ -1,4 +1,5 @@
 import * as T from 'three'
+import { asin, atan, clamp, float, smoothstep, texture, uniform, vec2 } from 'three/tsl'
 
 export const sunDir = new T.Vector3(.55,.245,-.8).normalize()
 export const solarPower = new T.Color(15.8,9.18,4.77)
@@ -11,7 +12,7 @@ export const origin = new T.Vector3(-7.75,-.75,-55.75)
 export const pitch = .5
 export const trainLength = 240
 export const trainSpeed = 14.85
-export const nose = {value:-180}
+export const nose = uniform(-180)
 
 // Align the solar disc with the key light, preserving the panorama's horizon.
 export const skyGLSL=/*glsl*/`
@@ -30,3 +31,17 @@ export const skyGLSL=/*glsl*/`
     #endif
   }
 `
+
+export function skyRadianceTSL(panorama:T.Texture, sun:T.Vector3, ray:any, summer:boolean) {
+  const elev=asin(clamp(ray.y,-1,1))
+  const azi=atan(ray.z,ray.x).sub(Math.atan2(sun.z,sun.x))
+  const lod0=float(0)
+  if(summer) {
+    const uv=vec2(azi.mul(.15915494).add(.595),elev.mul(.31830989).add(.5))
+    return texture(panorama,uv).level(lod0).rgb
+  }
+  const sunHeight=Math.asin(sun.y)
+  const tilt=float(sunHeight-.0399).mul(smoothstep(sunHeight,1.55,elev).oneMinus())
+  const uv=vec2(azi.mul(.15915494).add(.60034),elev.sub(tilt).mul(.31830989).add(.5))
+  return texture(panorama,uv).level(lod0).rgb
+}

@@ -1,4 +1,5 @@
 import * as T from 'three'
+import { PMREMGenerator, WebGPURenderer } from 'three/webgpu'
 import { buildModel, futureModel } from './model'
 import { batchScene } from './batch'
 import { sectionStation } from './visibility'
@@ -28,24 +29,26 @@ async function boot() {
   const canvas=document.querySelector('canvas')!
   const scene=new T.Scene()
   const camera=new T.PerspectiveCamera(61,innerWidth/innerHeight,.045,420)
-  let renderer:T.WebGLRenderer
+  camera.coordinateSystem=T.WebGPUCoordinateSystem
+  ;(camera as unknown as {_reversedDepth:boolean})._reversedDepth=true
+  let renderer:WebGPURenderer
   try {
-    renderer=new T.WebGLRenderer({canvas,powerPreference:'high-performance',reversedDepthBuffer:true})
+    renderer=new WebGPURenderer({canvas,powerPreference:'high-performance',reversedDepthBuffer:true})
+    await renderer.init()
   } catch(error) {
-    throw new StartupError('webgl', '', error)
+    throw new StartupError('webgpu', '', error)
   }
-  if(!renderer.extensions.has('EXT_color_buffer_float'))throw new StartupError('hdr')
-  // A lost WebGL context can leave a pending shader query unanswered.
+  if(!(renderer.backend as {isWebGPUBackend?:boolean}).isWebGPUBackend)throw new StartupError('webgpu')
+  // Post-processing film/crossing passes perform display sRGB encoding and
+  // sRGB-space grain themselves, so write directly to the swapchain.
+  renderer.outputColorSpace=T.LinearSRGBColorSpace
+  // A lost WebGPU device can leave pending startup work unanswered.
   let lost=false
   const onLost=()=>{
     lost=true
     ui.fail(new StartupError('lost'))
   }
-  canvas.addEventListener('webglcontextlost',onLost)
-  renderer.debug.onShaderError=(gl,program,vs,fs)=>{
-    const log=[gl.getProgramInfoLog(program),gl.getShaderInfoLog(vs),gl.getShaderInfoLog(fs)].join('\n')
-    throw Error('Shader error: '+log)
-  }
+  renderer.onDeviceLost=onLost
   checkTextureSupport(renderer)
   ui.progress(2)
   let loaded=0
@@ -84,7 +87,7 @@ async function boot() {
   later.add(ruins)
   ui.progress(58)
   await yieldPage()
-  const filter=new T.PMREMGenerator(renderer)
+  const filter=new PMREMGenerator(renderer)
   const sun=await illuminate(scene,renderer,sky,await sectionStation(model),filter,i=>ui.progress(62+4*i))
   ui.progress(72)
   await yieldPage()
@@ -117,7 +120,7 @@ async function boot() {
   walk(0,0)
   ui.progress(90)
   await film.prepare(i=>ui.progress(91+2*i))
-  canvas.removeEventListener('webglcontextlost',onLost)
+  renderer.onDeviceLost=()=>{}
   if(lost)return
   if(width!==innerWidth||height!==innerHeight||dpr!==devicePixelRatio)layout()
   window.addEventListener('resize',layout)

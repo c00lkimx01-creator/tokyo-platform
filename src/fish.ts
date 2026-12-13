@@ -1,12 +1,16 @@
 import * as T from 'three'
+import { clamp, float, fract, instanceIndex, positionLocal, sin, vec3 } from 'three/tsl'
 import { random } from './parts'
 import { trackLevel } from './waterline'
+import { breeze } from './patina'
 
-export const undulate=/*glsl*/`
-  float part=clamp(.46-position.z,0.,1.);
-  float beat=breeze*(7.4+fract(float(gl_InstanceID)*.732)*3.7)+float(gl_InstanceID)*1.798;
-  transformed.x+=(.014+.158*part*part)*sin(beat-4.6*part);
-`
+export function undulateTSL(){
+  const part=clamp(float(.46).sub(positionLocal.z),0,1)
+  const id=float(instanceIndex)
+  const beat=breeze.mul(float(7.4).add(fract(id.mul(.732)).mul(3.7))).add(id.mul(1.798))
+  const dx=float(.014).add(part.mul(part).mul(.158)).mul(sin(beat.sub(part.mul(4.6))))
+  return positionLocal.add(vec3(dx,0,0))
+}
 
 function body(){
   const p:number[]=[],ix:number[]=[],rgb:number[]=[]

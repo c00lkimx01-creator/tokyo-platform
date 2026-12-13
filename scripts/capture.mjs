@@ -115,16 +115,16 @@ try {
     el.download='walk.webm'
     el.click()
     const gaps=times.slice(1).map((t,i)=>t-times[i]).sort((a,b)=>a-b)
-    const gl=canvas.getContext('webgl2')
-    const debug=gl.getExtension('WEBGL_debug_renderer_info')
+    const adapter=await navigator.gpu?.requestAdapter()
+    const info=adapter?.info
     return {ages:[...ages],year:document.querySelector('#year').textContent,
-      renderer:debug?gl.getParameter(debug.UNMASKED_RENDERER_WEBGL):'WebGL2',
-      glError:gl.getError(),encoder:mimeType,rafHz:Math.round(gaps.length*1000/(times.at(-1)-times[0])),
+      renderer:info?[info.vendor,info.architecture,info.device,info.description].filter(Boolean).join(' / ')||'WebGPU':'WebGPU',
+      encoder:mimeType,rafHz:Math.round(gaps.length*1000/(times.at(-1)-times[0])),
       median:gaps[gaps.length>>1],p95:gaps[Math.floor(gaps.length*.95)]}
   },manual)
   await (await saved).saveAs(resolve('.cache/walk.webm'))
   console.log(report)
-  if(errors.length||report.glError!==0)throw Error(errors.join(' | ')||'WebGL error')
+  if(errors.length)throw Error(errors.join(' | '))
   if(!report.ages.includes('100年後') || report.year!==(manual?'2026':'2126'))
     throw Error('Time travel did not reach the expected era')
   await page.keyboard.press('r')

@@ -1,4 +1,5 @@
 import * as T from 'three'
+import type { WebGPURenderer } from 'three/webgpu'
 import { StartupError } from './ui'
 import { ZSTDDecoder } from 'three/addons/libs/zstddec.module.js'
 import {
@@ -15,9 +16,9 @@ const formats=new Map<number,T.CompressedPixelFormat>([
   [VK_FORMAT_BC7_SRGB_BLOCK,T.RGBA_BPTC_Format]
 ])
 
-export function checkTextureSupport(renderer:T.WebGLRenderer){
-  for(const ext of ['EXT_texture_compression_bptc','EXT_texture_compression_rgtc']){
-    if(!renderer.extensions.has(ext))throw new StartupError('compression',ext)
+export function checkTextureSupport(renderer:WebGPURenderer){
+  if(!renderer.hasFeature('texture-compression-bc')){
+    throw new StartupError('compression','texture-compression-bc')
   }
 }
 

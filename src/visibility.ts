@@ -132,7 +132,7 @@ export async function sectionStation(root:T.Group) {
   // Install *after* the static shadow map and the reflection probe have
   // been captured. Each mirror needs its own selection, including off-screen
   // surfaces that only become visible through the water.
-  return (camera:T.Camera,target:T.WebGLRenderTarget|null)=>{
+  return (camera:T.Camera,target:T.RenderTarget|null)=>{
     clip.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse)
     // Restrict only the culling frustum to the sampled part of each mirror.
     // Leave the projection, screen coordinates and LOD of reflected objects intact.
@@ -140,11 +140,11 @@ export async function sectionStation(root:T.Group) {
       const {x,y,z:w,w:h}=target.scissor
       const {width,height}=target
       crop.set(width/w,0,0,(width-2*x-w)/w,
-        0,height/h,0,(height-2*y-h)/h,
+        0,height/h,0,(2*y+h-height)/h,
         0,0,1,0, 0,0,0,1)
       clip.premultiply(crop)
     }
-    frustum.setFromProjectionMatrix(clip,T.WebGLCoordinateSystem,camera.reversedDepth)
+    frustum.setFromProjectionMatrix(clip,T.WebGPUCoordinateSystem,camera.reversedDepth)
     const scale=camera.projectionMatrix.elements[5]*Math.max(1,(target?.height??1080)/1080)
     for(const tile of paving){
       const box=tile.boundingBox!

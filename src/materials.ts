@@ -1,12 +1,20 @@
 import * as T from 'three'
+import { MeshStandardNodeMaterial, PhysicalLightingModel } from 'three/webgpu'
+import {
+  Discard, Fn, If, abs, cameraViewMatrix, clamp, diffuseColor, dot, exp, float, floor,
+  fract, fwidth, mat3, materialEmissive, materialMetalness, materialRoughness, max,
+  min, mix, mod, normalView, normalWorld, normalWorldGeometry, normalize,
+  positionViewDirection, positionWorld, select, sign, sin, smoothstep, step, texture,
+  texture3D, uv, vec2, vec3
+} from 'three/tsl'
 import { cells, origin, pitch, trainLength, nose, sunDir, summerSun } from './daylight'
-import { shoreGLSL, reflectionFloor } from './waterline'
-import { undulate } from './fish'
-import { current } from './rivergrass'
-import { leafScattering, leafShadow } from './foliage'
+import { reflectionFloor } from './waterline'
+import { undulateTSL } from './fish'
+import { currentTSL } from './rivergrass'
+import { leafDirectScatterTSL, leafOpticalTSL, leafThicknessTSL } from './foliage'
 import { scuffMap, surface } from './surface'
 import { transit, reveal, collapse } from './transit'
-import { agedSurface, flutter, ageMaps } from './patina'
+import { agedSurfaceTSL, applyReliefNormalTSL, flutterTSL, type AgeMaps } from './patina'
 
 export async function loadProbes(future=false) {
   const response=await fetch(import.meta.env.BASE_URL+(future?'afterlight.bin':'daylight.bin'))
@@ -20,202 +28,321 @@ export async function loadProbes(future=false) {
   return light
 }
 
-const lightField=/*glsl*/`
-  varying vec3 atStation;
-  uniform highp sampler3D field;
-  uniform vec3 gridMin,gridSize;
-  uniform float spacing;
+function stationLightTSL(field:T.Data3DTexture, p:any, n:any){
+  const gridMin=vec3(origin.x,origin.y,origin.z)
+  const gridSize=vec3(cells.x,cells.y,cells.z)
+  const q=p.add(n.mul(.185)).sub(gridMin).div(pitch)
+  const uv3=clamp(q,vec3(0),gridSize.sub(1)).add(.5).div(gridSize)
+  const sampleLobe=(face:any)=>texture3D(field,vec3(face.add(uv3.x).div(6),uv3.y,uv3.z)).rgb
+  const x=sampleLobe(select(n.x.greaterThanEqual(0),float(0),float(1)))
+  const y=sampleLobe(select(n.y.greaterThanEqual(0),float(2),float(3)))
+  const z=sampleLobe(select(n.z.greaterThanEqual(0),float(4),float(5)))
+  const radiance=x.mul(n.x).mul(n.x).add(y.mul(n.y).mul(n.y)).add(z.mul(n.z).mul(n.z))
+  const outdoors=smoothstep(6.4,8,abs(p.x)).add(smoothstep(51,56,abs(p.z)))
+    .add(smoothstep(3.9,5,p.y)).add(smoothstep(.3,1.8,p.y.negate()))
+  const exterior=mix(vec3(.125,.098,.082),vec3(.48,.57,.73),n.y.mul(.5).add(.5))
+  return mix(radiance,exterior,min(outdoors,1)).mul(Math.PI)
+}
 
-  vec3 sampleLobe(vec3 uv,float face) {
-    uv.x=(face+uv.x)/6.;
-    return texture(field,uv).rgb;
+const eclipseElectricalTSL=Fn(([atStation]:[any])=>{
+  const t=transit.field.x
+  const out=vec3(1).toVar()
+  If(t.greaterThanEqual(0),()=>{
+    const delay=clamp(atStation.z.sub(transit.field.w).mul(.021),-.53,.61)
+    const power=smoothstep(.52,.596,t.sub(delay)).mul(smoothstep(collapse+.28,collapse+.38,t.add(delay.mul(.78))).oneMinus())
+    const corona=transit.field.z
+    const id=mod(floor(atStation.z.mul(.25)),3)
+    const alive=step(1.5,id)
+    const bulb=step(3.14,atStation.y).mul(step(atStation.y,3.25))
+    const electrical=mix(vec3(1),vec3(.061,.118,.18),power)
+    out.assign(electrical.mul(mix(vec3(1),mix(vec3(.045),vec3(1.1,2.77,3.21),alive.mul(corona)),power.mul(bulb))))
+  })
+  return out
+})
+
+type StationMaterialOptions={
+  field:T.Data3DTexture
+  abrasions:T.Texture
+  aggregate:T.Texture
+  sunVec:T.Vector3
+  moving:boolean
+  weather?:AgeMaps
+  finish:string
+  organic:boolean
+  aged:boolean
+  floor:boolean
+  packedRoughness:boolean
+  packedAO:boolean
+  baseRoughness:number
+  baseAOIntensity:number
+  sourceMap:T.Texture|null
+  hasEmissive:boolean
+}
+
+class StationLightingModel extends PhysicalLightingModel {
+  private opts:StationMaterialOptions
+  private leafOpt:{opticalDepth:any,transmission:any}|null=null
+
+  constructor(opts:StationMaterialOptions){
+    super()
+    this.opts=opts
   }
 
-  vec3 diffuseRadiance(vec3 pos,vec3 n) {
-    vec3 q=(pos+.185*n-gridMin)/spacing;
-    vec3 uv=(clamp(q,vec3(0),gridSize-1.)+.5)/gridSize;
-    vec3 x=sampleLobe(uv,n.x>=0.?0.:1.);
-    vec3 y=sampleLobe(uv,n.y>=0.?2.:3.);
-    vec3 z=sampleLobe(uv,n.z>=0.?4.:5.);
-    return x*n.x*n.x+y*n.y*n.y+z*n.z*n.z;
+  start(builder:any){
+    const {finish,sourceMap}=this.opts
+    const sampled=sourceMap?texture(sourceMap,uv()):null
+    const thickness=leafThicknessTSL(finish,sampled)
+    this.leafOpt=thickness?leafOpticalTSL(diffuseColor.rgb,thickness):null
+    super.start(builder)
   }
 
-  vec3 stationLight(vec3 p,vec3 n) {
-    float outdoors=smoothstep(6.4,8.,abs(p.x))+smoothstep(51.,56.,abs(p.z))+
-      smoothstep(3.9,5.,p.y)+smoothstep(.3,1.8,-p.y);
-    vec3 exterior=mix(vec3(.125,.098,.082),vec3(.48,.57,.73),n.y*.5+.5);
-    return 3.14159265*mix(diffuseRadiance(p,n),exterior,min(outdoors,1.));
+  direct(lightData:any,builder:any){
+    super.direct(lightData,builder)
+    const {reflectedLight,lightDirection,lightColor}=lightData
+    if(this.leafOpt){
+      reflectedLight.directDiffuse.addAssign(
+        leafDirectScatterTSL(normalView,positionViewDirection,lightDirection,lightColor,
+          this.leafOpt.transmission,this.leafOpt.opticalDepth)
+      )
+    }
+    if(!this.opts.moving && !this.opts.weather){
+      // The fixed shadow map excludes the moving train. Intersect the key light
+      // against the occupied span to shade the track and far platform as it passes.
+      const sun=vec3(this.opts.sunVec.x,this.opts.sunVec.y,this.opts.sunVec.z)
+      const a=vec3(-7.42,-.37,nose.sub(trainLength)).sub(positionWorld).div(sun)
+      const b=vec3(-4.56,2.72,nose).sub(positionWorld).div(sun)
+      const lo=min(a,b),hi=max(a,b)
+      const enter=max(0,max(lo.x,max(lo.y,lo.z)))
+      const leave=min(hi.x,min(hi.y,hi.z))
+      const shadeTrain=smoothstep(0,.138,leave.sub(enter)).oneMinus()
+      reflectedLight.directDiffuse.mulAssign(shadeTrain)
+      reflectedLight.directSpecular.mulAssign(shadeTrain)
+    }
   }
-`
 
-// Millimetre-wide bevel and mortar lines filtered to the projected pixel size.
-const pavingDetail=/*glsl*/`
-  vec2 st=atStation.xz;
-  vec2 tiles=st/vec2(.295,.59);
-  #ifdef NOSING
-    tiles=st/vec2(.32,.45);
-  #endif
-  vec2 square=floor(tiles);
-  vec2 g=fract(tiles)-.5;
-  vec2 dist=.5-abs(g);
-  vec2 width=min(fwidth(tiles),vec2(.28));
-  float t=fract(52.982*fract(dot(square,vec2(.06711,.5306))));
-  vec2 grout=1.-smoothstep(vec2(.003,.001)-width*.5,vec2(.009,.005)+width*.5,dist);
-  vec2 bevel=(1.-smoothstep(vec2(.002),vec2(.019,.012)+width*.45,dist))*
-             (1.-smoothstep(vec2(.024),vec2(.097),width));
-  float groove=max(grout.x,grout.y);
-  float scuffs=texture2D(abrasions,st*.126).r;
-  float pits=texture2D(aggregate,st*.525).g;
-  float dirt=texture2D(aggregate,st*.089).g;
-  float edgeDirt=1.-smoothstep(.0,.43,abs(abs(st.x)-3.));
-  float grain=.97+clamp((pits-.108)*1.12,-.13,.21);
-  float abrasion=clamp(scuffs*1.05-.05,.28,1.);
-  diffuseColor.rgb*=vec3(.96,.99,1.)*(.875+.2*t)*grain*abrasion;
-  diffuseColor.rgb*=mix(.965,1.125,smoothstep(.06,.29,dirt));
-  diffuseColor.rgb*=1.-.22*edgeDirt;
-  diffuseColor.rgb*=1.-.71*groove;
-  roughnessFactor=clamp(roughnessFactor-.105+.072*t+.35*groove+.34*abs(pits-.09)+.36*(1.-scuffs),.32,.94);
-  vec3 slope=vec3(sign(g.x)*bevel.x,0.,sign(g.y)*bevel.y);
-  normal=normalize(normal+mat3(viewMatrix)*slope*.184);
-`
-
-const agedMetal=/*glsl*/`
-  vec3 absN=abs(transformNormalByInverseViewMatrix(nonPerturbedNormal,viewMatrix));
-  vec2 uvPaint=absN.y>.62?atStation.xz:vec2(absN.x>.7?atStation.z:atStation.x,atStation.y);
-  float fine=texture2D(aggregate,uvPaint*.78).g;
-  float stains=texture2D(aggregate,uvPaint*vec2(.21,.094)).g;
-  float cracks=texture2D(abrasions,uvPaint*.4).r;
-  float baseGrime=1.-smoothstep(.018,.51,abs(atStation.y));
-  float patina=clamp(.86+min(.31,fine)*.84+(stains-.11)*.66,.54,1.23);
-  float pitting=smoothstep(.21,.52,fine*1.2+stains*.3);
-  diffuseColor.rgb*=patina*(.74+.26*cracks);
-  diffuseColor.rgb*=1.-baseGrime*(.14+.46*stains);
-  diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.106,.056,.027),.40*pitting*(1.-metalnessFactor*.6));
-  roughnessFactor=clamp(roughnessFactor+.25*pitting+.22*(1.-cracks),.08,.98);
-`
-
-const passingShadow=/*glsl*/`
-  // The fixed shadow map excludes the moving train. Intersect the key light
-  // against the occupied span to shade the track and far platform as it passes.
-  vec3 a=(vec3(-7.42,-.37,frontZ-trainLength)-atStation)/sunVector;
-  vec3 b=(vec3(-4.56,2.72,frontZ)-atStation)/sunVector;
-  vec3 lo=min(a,b),hi=max(a,b);
-  float enter=max(0.,max(lo.x,max(lo.y,lo.z)));
-  float leave=min(hi.x,min(hi.y,hi.z));
-  float shadeTrain=1.-smoothstep(.0,.138,leave-enter);
-  reflectedLight.directDiffuse*=shadeTrain;
-  reflectedLight.directSpecular*=shadeTrain;
-`
-
-// The transition sweeps along the tracks in world space. Separate reflected,
-// direct and emitted radiance keeps the dark silhouettes and lit signs apart.
-const eclipseLight=/*glsl*/`
-  if(transit.x>=0.) {
-    float t=transit.x;
-    float delay=clamp((atStation.z-transit.w)*.021,-.53,.61);
-    float night=smoothstep(.46,1.,t-delay)*(1.-smoothstep(${collapse},${collapse+.46},t+delay*.46));
-    float power=smoothstep(.52,.596,t-delay)*(1.-smoothstep(${collapse+.28},${collapse+.38},t+delay*.78));
-    float corona=transit.z;
-    float surge=exp(-9.*abs(t-${reveal}-.21-delay*.75))+.84*exp(-7.*abs(t-${collapse}-delay*.39));
-    vec3 key=reflectedLight.directDiffuse+reflectedLight.directSpecular;
-    vec3 bounce=reflectedLight.indirectDiffuse+reflectedLight.indirectSpecular;
-    vec3 shade=bounce*vec3(.036,.119,.211)*(.53+.62*corona);
-    float phase=sin(t*3.04+atStation.z*.23);
-    shade+=key*(vec3(.26,.088,.028)*corona*(1.+.071*phase)+vec3(.012,.035,.058));
-    // A few emergency tubes retain power. Cool pools under the lights
-    // contrast with the low amber light raking the platform.
-    float id=mod(floor(atStation.z*.25),3.);
-    float alive=step(1.5,id);
-    float bulb=step(3.14,atStation.y)*step(atStation.y,3.25);
-    vec3 lamp=vec3(sign(atStation.x)*2.97,3.2,12.*floor((atStation.z-4.)/12.)+10.);
-    vec3 offset=lamp-atStation;
-    offset.z=sign(offset.z)*max(0.,abs(offset.z)-1.28);
-    float lambert=max(0.,dot(normalize(offset+.0001),worldN));
-    shade+=vec3(.057,.238,.385)*lambert*diffuseColor.rgb*corona/(1.+.15*dot(offset,offset));
-    vec3 electrical=mix(vec3(1.),vec3(.061,.118,.18),power);
-    electrical*=mix(vec3(1.),mix(vec3(.045),vec3(1.1,2.77,3.21),alive*corona),power*bulb);
-    outgoingLight=mix(bounce+key,shade,night)+totalEmissiveRadiance*electrical;
-    outgoingLight+=surge*(key*vec3(1.4,.96,.72)+diffuseColor.rgb*vec3(.63,.45,.26));
+  indirectSpecular(builder:any){
+    const {field,weather}=this.opts
+    const ibl=stationLightTSL(field,positionWorld,normalWorld)
+    builder.context.iblIrradiance.assign(weather?ibl.mul(1.28):ibl)
+    super.indirectSpecular(builder)
+    if(this.leafOpt){
+      const backside=stationLightTSL(field,positionWorld,normalWorld.negate())
+      builder.context.reflectedLight.indirectDiffuse.addAssign(
+        backside.mul(this.leafOpt.transmission).mul(.46/Math.PI)
+      )
+    }
   }
-`
 
-export function lightMaterials(model:T.Group, field:T.Data3DTexture,moving=false,weather?:Awaited<ReturnType<typeof ageMaps>>) {
-  const uniforms={
-    gridMin:{value:origin},gridSize:{value:cells},spacing:{value:pitch},field:{value:field},
-    abrasions:{value:scuffMap()},aggregate:{value:surface('asphalt_02')},
-    frontZ:nose,trainLength:{value:trainLength},sunVector:{value:weather?summerSun:sunDir},transit:transit.field,reflectionFloor,...weather
+  finish(builder:any){
+    super.finish(builder)
+    if(this.opts.weather)return
+    const {reflectedLight,outgoingLight}=builder.context
+    const t=transit.field.x
+    If(t.greaterThanEqual(0),()=>{
+      const atStation=positionWorld
+      const delay=clamp(atStation.z.sub(transit.field.w).mul(.021),-.53,.61)
+      const night=smoothstep(.46,1,t.sub(delay)).mul(smoothstep(collapse,collapse+.46,t.add(delay.mul(.46))).oneMinus())
+      const corona=transit.field.z
+      const surge=exp(abs(t.sub(reveal+.21).sub(delay.mul(.75))).mul(-9))
+        .add(exp(abs(t.sub(collapse).sub(delay.mul(.39))).mul(-7)).mul(.84))
+      const key=reflectedLight.directDiffuse.add(reflectedLight.directSpecular)
+      const bounce=reflectedLight.indirectDiffuse.add(reflectedLight.indirectSpecular)
+      const shade=bounce.mul(vec3(.036,.119,.211)).mul(float(.53).add(corona.mul(.62))).toVar()
+      const phase=sin(t.mul(3.04).add(atStation.z.mul(.23)))
+      shade.addAssign(key.mul(vec3(.26,.088,.028).mul(corona).mul(float(1).add(phase.mul(.071))).add(vec3(.012,.035,.058))))
+      // A few emergency tubes retain power. Cool pools under the lights
+      // contrast with the low amber light raking the platform.
+      const lamp=vec3(sign(atStation.x).mul(2.97),3.2,floor(atStation.z.sub(4).div(12)).mul(12).add(10))
+      const rawOffset=lamp.sub(atStation)
+      const offset=vec3(rawOffset.x,rawOffset.y,sign(rawOffset.z).mul(max(0,abs(rawOffset.z).sub(1.28))))
+      const lambert=max(0,dot(normalize(offset.add(.0001)),normalWorld))
+      shade.addAssign(vec3(.057,.238,.385).mul(lambert).mul(diffuseColor.rgb).mul(corona).div(float(1).add(dot(offset,offset).mul(.15))))
+      const lit=mix(bounce.add(key),shade,night)
+      outgoingLight.assign(lit.add(surge.mul(key.mul(vec3(1.4,.96,.72)).add(diffuseColor.rgb.mul(vec3(.63,.45,.26))))))
+    })
   }
-  const seen=new Set<T.Material>()
+}
+
+class StationNodeMaterial extends MeshStandardNodeMaterial {
+  private opts:StationMaterialOptions
+  private cacheKey:string
+  private pavingSlope:any=null
+  private agedRelief:any=null
+
+  constructor(source:T.MeshStandardMaterial, opts:StationMaterialOptions){
+    super()
+    this.opts=opts
+    this.cacheKey=[
+      opts.moving,!!opts.weather,opts.organic,!!source.userData.sway,!!source.userData.swim,
+      opts.aged,opts.finish,opts.packedRoughness,opts.packedAO,opts.hasEmissive
+    ].join('-')
+    this.color.copy(source.color)
+    this.roughness=source.roughness
+    this.metalness=source.metalness
+    this.map=source.map
+    this.normalMap=source.normalMap
+    this.normalScale.copy(source.normalScale)
+    this.roughnessMap=opts.packedRoughness?null:source.roughnessMap
+    this.aoMap=opts.packedAO?null:source.aoMap
+    this.aoMapIntensity=source.aoMapIntensity
+    this.emissive.copy(source.emissive)
+    this.emissiveMap=source.emissiveMap
+    this.emissiveIntensity=source.emissiveIntensity
+    this.alphaTest=source.alphaTest
+    this.alphaToCoverage=source.alphaToCoverage
+    this.transparent=source.transparent
+    this.opacity=source.opacity
+    this.depthWrite=source.depthWrite
+    this.depthTest=source.depthTest
+    this.side=source.side
+    this.vertexColors=source.vertexColors
+    this.polygonOffset=source.polygonOffset
+    this.polygonOffsetFactor=source.polygonOffsetFactor
+    this.polygonOffsetUnits=source.polygonOffsetUnits
+    this.userData={...source.userData}
+
+    if(opts.packedAO && source.map){
+      this.aoNode=mix(float(1),texture(source.map,uv()).a,opts.baseAOIntensity)
+    }
+    if(!opts.weather && opts.hasEmissive){
+      this.emissiveNode=materialEmissive.mul(eclipseElectricalTSL(positionWorld))
+    }
+    if(opts.weather){
+      const motion=source.userData.swim?undulateTSL():opts.finish==='riverGrass'?currentTSL():source.userData.sway?flutterTSL():null
+      if(motion){
+        this.positionNode=motion
+        this.castShadowPositionNode=motion
+      }
+    }
+    if(['groundcover','crown','riverGrass','pond','windfall'].includes(opts.finish)){
+      // Sample visibility on the sunward side of the sheet without normalBias.
+      const sun=vec3(opts.sunVec.x,opts.sunVec.y,opts.sunVec.z)
+      this.receivedShadowPositionNode=positionWorld.add(sun.mul(.019)).sub(normalWorld.mul(.008))
+    }
+  }
+
+  customProgramCacheKey(){
+    return super.customProgramCacheKey()+'|'+this.cacheKey
+  }
+
+  setupLightingModel(){
+    return new StationLightingModel(this.opts)
+  }
+
+  setupDiffuseColor(builder:any){
+    if(this.opts.weather){
+      If(positionWorld.y.lessThan(reflectionFloor),()=>{Discard()})
+    }
+    super.setupDiffuseColor(builder)
+  }
+
+  setupVariants(builder:any){
+    const {finish,floor:isFloor,aged,moving,weather,organic,abrasions,aggregate,packedRoughness,baseRoughness,sourceMap}=this.opts
+    const roughVar=(finish==='paint'?uv().x:packedRoughness&&sourceMap?float(baseRoughness).mul(texture(sourceMap,uv()).a):materialRoughness).toVar()
+    const metalVar=(finish==='paint'?uv().y:materialMetalness).toVar()
+    this.pavingSlope=null
+    this.agedRelief=null
+
+    if(isFloor){
+      const st=positionWorld.xz
+      const tiles=st.div(finish==='edge'?vec2(.32,.45):vec2(.295,.59))
+      const square=floor(tiles)
+      const g=fract(tiles).sub(.5)
+      const dist=float(.5).sub(abs(g))
+      const width=min(fwidth(tiles),vec2(.28))
+      const t=fract(fract(dot(square,vec2(.06711,.5306))).mul(52.982))
+      const grout=smoothstep(vec2(.003,.001).sub(width.mul(.5)),vec2(.009,.005).add(width.mul(.5)),dist).oneMinus()
+      const bevel=smoothstep(vec2(.002),vec2(.019,.012).add(width.mul(.45)),dist).oneMinus()
+        .mul(smoothstep(vec2(.024),vec2(.097),width).oneMinus())
+      const groove=max(grout.x,grout.y)
+      const scuffs=texture(abrasions,st.mul(.126)).r
+      const pits=texture(aggregate,st.mul(.525)).g
+      const dirt=texture(aggregate,st.mul(.089)).g
+      const edgeDirt=smoothstep(0,.43,abs(abs(st.x).sub(3))).oneMinus()
+      const grain=float(.97).add(clamp(pits.sub(.108).mul(1.12),-.13,.21))
+      const abrasion=clamp(scuffs.mul(1.05).sub(.05),.28,1)
+      diffuseColor.rgb.mulAssign(vec3(.96,.99,1).mul(float(.875).add(t.mul(.2))).mul(grain).mul(abrasion))
+      diffuseColor.rgb.mulAssign(mix(.965,1.125,smoothstep(.06,.29,dirt)))
+      diffuseColor.rgb.mulAssign(float(1).sub(edgeDirt.mul(.22)))
+      diffuseColor.rgb.mulAssign(float(1).sub(groove.mul(.71)))
+      roughVar.assign(clamp(
+        roughVar.sub(.105).add(t.mul(.072)).add(groove.mul(.35)).add(abs(pits.sub(.09)).mul(.34)).add(scuffs.oneMinus().mul(.36)),
+        .32,.94
+      ))
+      this.pavingSlope=vec3(sign(g.x).mul(bevel.x),0,sign(g.y).mul(bevel.y)).toVar()
+    }else if(aged){
+      const absN=abs(normalWorldGeometry)
+      const az=moving?positionWorld.z.sub(nose):positionWorld.z
+      const sideUV=select(absN.x.greaterThan(.7),vec2(az,positionWorld.y),vec2(positionWorld.x,positionWorld.y))
+      const uvPaint=select(absN.y.greaterThan(.62),vec2(positionWorld.x,az),sideUV).toVar()
+      const fine=texture(aggregate,uvPaint.mul(.78)).g
+      const stains=texture(aggregate,uvPaint.mul(vec2(.21,.094))).g
+      const cracks=texture(abrasions,uvPaint.mul(.4)).r
+      const baseGrime=smoothstep(.018,.51,abs(positionWorld.y)).oneMinus()
+      const patina=clamp(float(.86).add(min(.31,fine).mul(.84)).add(stains.sub(.11).mul(.66)),.54,1.23)
+      const pitting=smoothstep(.21,.52,fine.mul(1.2).add(stains.mul(.3)))
+      diffuseColor.rgb.mulAssign(patina.mul(float(.74).add(cracks.mul(.26))))
+      diffuseColor.rgb.mulAssign(float(1).sub(baseGrime.mul(float(.14).add(stains.mul(.46)))))
+      diffuseColor.rgb.assign(mix(diffuseColor.rgb,vec3(.106,.056,.027),pitting.mul(.4).mul(float(1).sub(metalVar.mul(.6)))))
+      roughVar.assign(clamp(roughVar.add(pitting.mul(.25)).add(cracks.oneMinus().mul(.22)),.08,.98))
+    }
+
+    if(finish==='pond' && weather){
+      const leaf=texture(weather.erosion,positionWorld.xz.mul(4.47)).rb
+      const speck=smoothstep(.64,.88,leaf.x.add(leaf.y.mul(.09)))
+      diffuseColor.rgb.mulAssign(vec3(float(.69).add(leaf.x.mul(.48)).add(leaf.y.mul(.12))).add(vec3(.37,-.45,-.26).mul(speck)))
+      roughVar.assign(float(.37).add(leaf.x.mul(.26)))
+    }
+
+    if(weather && !organic){
+      this.agedRelief=agedSurfaceTSL(
+        positionWorld,diffuseColor.rgb,roughVar,metalVar,
+        weather,aggregate,isFloor,finish==='enamel'
+      ).toVar()
+    }
+
+    this.roughnessNode=roughVar
+    this.metalnessNode=metalVar
+    super.setupVariants(builder)
+  }
+
+  setupNormal(){
+    let n:any=super.setupNormal()
+    if(this.pavingSlope){
+      const viewRot:any=mat3(cameraViewMatrix)
+      n=normalize(n.add(viewRot.mul(this.pavingSlope).mul(.184)))
+    }
+    if(this.agedRelief){
+      n=applyReliefNormalTSL(n,this.agedRelief)
+    }
+    return n
+  }
+}
+
+export function lightMaterials(model:T.Group, field:T.Data3DTexture,moving=false,weather?:AgeMaps) {
+  const abrasions=scuffMap()
+  const aggregate=surface('asphalt_02')
+  const sunVec=weather?summerSun:sunDir
+  const converted=new Map<T.MeshStandardMaterial,StationNodeMaterial>()
   model.traverse(o=>{
     if(!(o instanceof T.Mesh) || !(o.material instanceof T.MeshStandardMaterial))return
     const m=o.material
-    if(seen.has(m))return
-    seen.add(m)
-    const finish=m.userData.finish
-    const floor=finish==='floor'||finish==='edge'
-    const organic=!!m.userData.organic||!!m.alphaTest&&m.side===T.DoubleSide
-    const aged=!weather&&!m.map && !m.transparent && (!m.emissiveIntensity||!m.emissive.getHex())
-    const extra=(floor?pavingDetail:aged?(moving ? agedMetal.replaceAll('atStation.z','(atStation.z-frontZ)') : agedMetal):'')
-      +(finish==='pond'?`
-        vec2 leaf=texture2D(erosion,atStation.xz*4.47).rb;
-        float speck=smoothstep(.64,.88,leaf.r+.09*leaf.g);
-        diffuseColor.rgb*=vec3(.69+.48*leaf.r+.12*leaf.g)+vec3(.37,-.45,-.26)*speck;
-        roughnessFactor=.37+.26*leaf.r;
-      `:'')
-      +(weather&&!organic?agedSurface:'')
-    const motion=m.userData.swim?undulate:finish==='riverGrass'?current:m.userData.sway?flutter:''
-    const scattering=leafScattering(finish)
-    const leafUV=finish==='pond'||finish==='riverGrass'
-    const packedRoughness=!!m.map && m.roughnessMap===m.map
-    const packedAO=!!m.map && m.aoMap===m.map
-    const key=[moving,!!weather,organic,m.userData.sway,m.userData.swim,aged,finish,packedRoughness,packedAO].join('-')
-    m.customProgramCacheKey=()=>key
-    m.onBeforeCompile=shader=>{
-      Object.assign(shader.uniforms,uniforms)
-      if(finish==='paint'){
-        shader.vertexShader='flat varying vec2 paintBRDF;\n'+shader.vertexShader
-          .replace('#include <uv_vertex>','#include <uv_vertex>\n paintBRDF=uv*.1;')
-        shader.fragmentShader='flat varying vec2 paintBRDF;\n'+shader.fragmentShader
-          .replace('#include <roughnessmap_fragment>','float roughnessFactor=paintBRDF.x;')
-          .replace('#include <metalnessmap_fragment>','float metalnessFactor=paintBRDF.y;')
-      }
-      // The BC7 alpha channel is linear, even for sRGB base colour. Reuse
-      // the existing sample and leave the generated canvas maps untouched.
-      if(packedRoughness)
-        shader.fragmentShader=shader.fragmentShader.replace('#include <roughnessmap_fragment>',
-          'float roughnessFactor=roughness*sampledDiffuseColor.a;')
-      if(packedAO)
-        shader.fragmentShader=shader.fragmentShader.replace('#include <aomap_fragment>',
-          T.ShaderChunk.aomap_fragment.replace('texture2D( aoMap, vAoMapUv ).r','sampledDiffuseColor.a'))
-      shader.vertexShader='varying vec3 atStation;\n'+shader.vertexShader.replace(
-        '#include <worldpos_vertex>', '#include <worldpos_vertex>\n atStation=worldPosition.xyz;')
-      if(weather && motion)shader.vertexShader='uniform float breeze;\n'+shader.vertexShader
-        .replace('#include <begin_vertex>','#include <begin_vertex>\n'+motion)
-      if(scattering)shader.vertexShader='uniform vec3 sunVector;\n'+shader.vertexShader
-        .replace('#include <shadowmap_vertex>',leafShadow)
-      if(leafUV){
-        shader.vertexShader='varying vec2 leafUV;\n'+shader.vertexShader
-          .replace('#include <uv_vertex>','#include <uv_vertex>\n leafUV=uv;')
-        shader.fragmentShader='varying vec2 leafUV;\n'+shader.fragmentShader
-      }
-      shader.fragmentShader=lightField+'\nuniform sampler2D abrasions, aggregate;\nuniform vec3 sunVector;\nuniform float frontZ,trainLength;\nuniform vec4 transit;\n'+
-        (weather?'uniform sampler2D erosion,oxide,moss,litter;\nuniform float reflectionFloor;\n':'')+
-        (weather&&floor?shoreGLSL:'')+(floor?'#define WALKWAY\n':'')+(finish==='enamel'?'#define NAME_PLATE\n':'')+
-        (finish==='edge'?'#define NOSING\n':'')+
-        shader.fragmentShader.replace('#include <clipping_planes_fragment>',
-          '#include <clipping_planes_fragment>\n'+(weather?
-            'if(atStation.y<reflectionFloor) discard;':''))
-        .replace('#include <normal_fragment_maps>',
-          '#include <normal_fragment_maps>\n'+extra)
-        .replace('#include <lights_fragment_maps>',`
-          #include <lights_fragment_maps>
-          vec3 worldN=transformNormalByInverseViewMatrix(geometryNormal,viewMatrix);
-          iblIrradiance=${weather?'1.28*':''}stationLight(atStation,worldN);
-          ${scattering}
-          ${moving||weather?'':passingShadow}
-        `)
-        .replace('#include <opaque_fragment>',(weather?'':eclipseLight)+
-          '\n#include <opaque_fragment>')
+    let nodeMat=converted.get(m)
+    if(!nodeMat){
+      const finish=(m.userData.finish as string)||''
+      const floor=finish==='floor'||finish==='edge'
+      const organic=!!m.userData.organic||(!!m.alphaTest&&m.side===T.DoubleSide)
+      const hasEmissive=!!(m.emissiveIntensity && m.emissive.getHex())
+      const aged=!weather && !m.map && !m.transparent && !hasEmissive
+      const packedRoughness=!!m.map && m.roughnessMap===m.map
+      const packedAO=!!m.map && m.aoMap===m.map
+      nodeMat=new StationNodeMaterial(m,{
+        field,abrasions,aggregate,sunVec,moving,weather,finish,organic,aged,floor,
+        packedRoughness,packedAO,baseRoughness:m.roughness,baseAOIntensity:m.aoMapIntensity,
+        sourceMap:m.map,hasEmissive
+      })
+      converted.set(m,nodeMat)
     }
+    o.material=nodeMat
   })
 }
