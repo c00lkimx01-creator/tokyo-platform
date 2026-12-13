@@ -8,7 +8,8 @@ import { stationUI, StartupError } from './ui'
 import { illuminate } from './illumination'
 import { trainSpeed } from './daylight'
 import { checkTextureSupport, readTexture } from './ktx'
-import { loadSurfaces } from './surface'
+import { loadSurfaces, scuffMap, setScuffMap } from './surface'
+import { compressCanvases, prewarmCompression, releaseCompression } from './compress'
 import { lightMaterials, loadProbes } from './materials'
 import { optics } from './optics'
 import { walker } from './walk'
@@ -52,6 +53,7 @@ async function boot() {
   }
   renderer.onDeviceLost=onLost
   checkTextureSupport(renderer)
+  const compressionReady=prewarmCompression()
   ui.progress(2)
   let loaded=0
   function loadedAsset<A extends T.Texture>(asset:A){
@@ -82,6 +84,15 @@ async function boot() {
   fish(0)
   const leaves=windfall(ruins)
   leaves(0)
+  await compressionReady
+  const scuffs=scuffMap()
+  await compressCanvases(
+    [model,ruins],
+    scuffs instanceof T.CanvasTexture
+      ? [{texture:scuffs,hint:'singleChannel',colorSpace:'linear',apply:setScuffMap}]
+      : []
+  )
+  await yieldPage()
   lightMaterials(model,probes)
   lightMaterials(ruins,afterlight,false,weather)
   scene.add(model)
@@ -98,6 +109,7 @@ async function boot() {
   ui.progress(86)
   await yieldPage()
   const train=await passingTrain(scene,probes)
+  releaseCompression()
   const particles=dust(scene,sun)
   const pollen=dust(later,futureSun)
   const lift=suspendedDebris(scene)
@@ -159,6 +171,7 @@ async function boot() {
   ui.ready()
 }
 boot().catch(error=>{
+  releaseCompression()
   console.error(error)
   ui.fail(error)
 })

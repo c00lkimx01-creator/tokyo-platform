@@ -2,6 +2,7 @@ import * as T from 'three'
 import { box, label, paint, rod, slab } from './parts'
 import { group, rect, sheet, txt } from './stationArt'
 import { batchScene } from './batch'
+import { compressCanvases } from './compress'
 import { lightMaterials } from './materials'
 import { nose, trainLength, trainSpeed } from './daylight'
 
@@ -178,6 +179,7 @@ export async function passingTrain(scene:T.Scene,probes:T.Data3DTexture) {
       o.material=o.material.clone()
     }
   })
+  await compressCanvases([cars])
   lightMaterials(cars,probes,true)
   return (t:number)=>{
     const front=((t+7)%58)*trainSpeed-180

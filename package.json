@@ -15,6 +15,7 @@
     "capture": "node scripts/capture.mjs"
   },
   "dependencies": {
+    "gputex": "^0.16.0",
     "ktx-parse": "1.1.0",
     "three": "0.187.0"
   },
