@@ -11,43 +11,91 @@ type Batch={
   emissiveAttr?:boolean
 }
 
-const ATLAS_PAD=8
-const ATLAS_MAX=4096
+const ATLAS_PAD=4
+// 4160 allows two 2048px+pad (2056px) signs side-by-side without wasting a 2040px strip.
+const ATLAS_MAX=4160
 const slotCache=new WeakMap<T.CanvasTexture,AtlasSlot>()
 let nextAtlasId=1
+
+type Rect={x:number,y:number,w:number,h:number}
+
+function maxRectsPack(items:{tex:T.CanvasTexture,w:number,h:number}[]){
+  // Best-Short-Side-Fit MaxRects across 4096x4096 pages, trimming each page
+  // tightly to its used bounding box to minimize GPU texture memory.
+  const sorted=[...items].sort((a,b)=>(b.w*b.h-a.w*a.h)||(Math.max(b.w,b.h)-Math.max(a.w,a.h)))
+  type Placement={tex:T.CanvasTexture,x:number,y:number,w:number,h:number}
+  type Page={free:Rect[],placements:Placement[],maxX:number,maxY:number}
+  const pages:Page[]=[]
+
+  const splitFree=(free:Rect[], placed:Rect)=>{
+    const next:Rect[]=[]
+    for(const r of free){
+      if(placed.x>=r.x+r.w || placed.x+placed.w<=r.x || placed.y>=r.y+r.h || placed.y+placed.h<=r.y){
+        next.push(r); continue
+      }
+      if(placed.x>r.x) next.push({x:r.x,y:r.y,w:placed.x-r.x,h:r.h})
+      if(placed.x+placed.w<r.x+r.w) next.push({x:placed.x+placed.w,y:r.y,w:(r.x+r.w)-(placed.x+placed.w),h:r.h})
+      if(placed.y>r.y) next.push({x:r.x,y:r.y,w:r.w,h:placed.y-r.y})
+      if(placed.y+placed.h<r.y+r.h) next.push({x:r.x,y:placed.y+placed.h,w:r.w,h:(r.y+r.h)-(placed.y+placed.h)})
+    }
+    // Prune rectangles fully contained inside another free rectangle.
+    const pruned:Rect[]=[]
+    for(let i=0;i<next.length;i++){
+      const a=next[i]
+      let contained=false
+      for(let j=0;j<next.length;j++){
+        if(i===j)continue
+        const b=next[j]
+        if(a.x>=b.x && a.y>=b.y && a.x+a.w<=b.x+b.w && a.y+a.h<=b.y+b.h){
+          contained=true; break
+        }
+      }
+      if(!contained)pruned.push(a)
+    }
+    return pruned
+  }
+
+  for(const item of sorted){
+    const pw=item.w+ATLAS_PAD*2, ph=item.h+ATLAS_PAD*2
+    let bestPage:Page|null=null, bestRect:Rect|null=null
+    let bestY=Infinity, bestX=Infinity
+    for(const page of pages){
+      for(const r of page.free){
+        if(pw<=r.w && ph<=r.h){
+          // Bottom-Left (lowest-Y) rule keeps each page's trimmed height minimal.
+          const topY=r.y+ph
+          if(topY<bestY || (topY===bestY && r.x<bestX)){
+            bestY=topY; bestX=r.x; bestPage=page; bestRect=r
+          }
+        }
+      }
+    }
+    if(!bestPage){
+      bestPage={free:[{x:0,y:0,w:ATLAS_MAX,h:ATLAS_MAX}],placements:[],maxX:0,maxY:0}
+      pages.push(bestPage)
+      bestRect=bestPage.free[0]
+    }
+    const placed:Rect={x:bestRect!.x,y:bestRect!.y,w:pw,h:ph}
+    bestPage.placements.push({tex:item.tex,x:placed.x+ATLAS_PAD,y:placed.y+ATLAS_PAD,w:item.w,h:item.h})
+    if(placed.x+pw>bestPage.maxX)bestPage.maxX=placed.x+pw
+    if(placed.y+ph>bestPage.maxY)bestPage.maxY=placed.y+ph
+    bestPage.free=splitFree(bestPage.free,placed)
+  }
+
+  return pages.map(p=>({
+    placements:p.placements,
+    width:Math.min(ATLAS_MAX,Math.max(16,Math.ceil(p.maxX/16)*16)),
+    height:Math.min(ATLAS_MAX,Math.max(16,Math.ceil(p.maxY/16)*16))
+  }))
+}
 
 function packAtlasTextures(textures:T.CanvasTexture[]){
   const fresh=textures.filter(t=>!slotCache.has(t))
   if(!fresh.length)return
-  // Sort by descending height for tight shelf packing.
-  fresh.sort((a,b)=>(b.image.height-a.image.height)||(b.image.width-a.image.width))
-  type Placement={tex:T.CanvasTexture,x:number,y:number,w:number,h:number}
-  type Page={placements:Placement[],width:number,height:number}
-  const pages:Page[]=[]
-  let cur:Placement[]=[], sx=0, sy=0, sh=0, maxW=0
-  const flush=()=>{
-    if(!cur.length)return
-    const w=Math.min(ATLAS_MAX,Math.max(64,Math.ceil(maxW/64)*64))
-    const h=Math.min(ATLAS_MAX,Math.max(64,Math.ceil((sy+sh)/64)*64))
-    pages.push({placements:cur,width:w,height:h})
-    cur=[];sx=0;sy=0;sh=0;maxW=0
-  }
-  for(const tex of fresh){
+  const pages=maxRectsPack(fresh.map(tex=>{
     const img=tex.image as HTMLCanvasElement
-    const w=img.width, h=img.height
-    const pw=w+ATLAS_PAD*2, ph=h+ATLAS_PAD*2
-    if(sx+pw>ATLAS_MAX){
-      sy+=sh; sx=0; sh=0
-    }
-    if(sy+ph>ATLAS_MAX){
-      flush()
-    }
-    cur.push({tex,x:sx+ATLAS_PAD,y:sy+ATLAS_PAD,w,h})
-    sx+=pw
-    if(sx>maxW)maxW=sx
-    if(ph>sh)sh=ph
-  }
-  flush()
+    return {tex,w:img.width,h:img.height}
+  }))
   for(const page of pages){
     const canvas=document.createElement('canvas')
     canvas.width=page.width
