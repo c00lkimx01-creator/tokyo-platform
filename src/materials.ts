@@ -1,7 +1,7 @@
 import * as T from 'three'
 import { EnvironmentNode, MeshStandardNodeMaterial, PhysicalLightingModel } from 'three/webgpu'
 import {
-  Discard, Fn, If, abs, cameraViewMatrix, cameraWorldMatrix, clamp, diffuseColor, dot,
+  Discard, Fn, If, abs, attribute, cameraViewMatrix, cameraWorldMatrix, clamp, diffuseColor, dot,
   exp, float, floor, fract, fwidth, mat3, materialEmissive, materialEnvIntensity,
   materialMetalness, materialReference, materialRoughness, max, min, mix, mod, normalView, normalWorld,
   normalWorldGeometry, normalize, pmremTexture, positionViewDirection, positionWorld,
@@ -46,24 +46,35 @@ class RadianceOnlyEnvironmentNode extends EnvironmentNode {
 const lod0=float(0)
 const matRef=(name:string,type:string):any=>materialReference(name,type)
 
-function stationLightTSL(field:T.Data3DTexture, p:any, n:any){
+function stationLightPairTSL(field:T.Data3DTexture, p:any, n:any, needBack:boolean){
   const outdoors=smoothstep(6.4,8,abs(p.x)).add(smoothstep(51,56,abs(p.z)))
     .add(smoothstep(3.9,5,p.y)).add(smoothstep(.3,1.8,p.y.negate())).toVar()
-  const exterior=mix(vec3(.125,.098,.082),vec3(.48,.57,.73),n.y.mul(.5).add(.5))
-  const out=exterior.toVar()
+  const ny=n.y.mul(.5).add(.5)
+  const extFront=mix(vec3(.125,.098,.082),vec3(.48,.57,.73),ny)
+  const front=extFront.toVar()
+  const extBack=needBack?mix(vec3(.125,.098,.082),vec3(.48,.57,.73),ny.oneMinus()):null
+  const back=needBack?extBack!.toVar():null
   If(outdoors.lessThan(1),()=>{
     const gridMin=vec3(origin.x,origin.y,origin.z)
     const gridSize=vec3(cells.x,cells.y,cells.z)
-    const q=p.add(n.mul(.185)).sub(gridMin).div(pitch)
-    const uv3=clamp(q,vec3(0),gridSize.sub(1)).add(.5).div(gridSize)
-    const sampleLobe=(face:any)=>texture3D(field,vec3(face.add(uv3.x).div(6),uv3.y,uv3.z)).level(lod0).rgb
-    const x=sampleLobe(select(n.x.greaterThanEqual(0),float(0),float(1)))
-    const y=sampleLobe(select(n.y.greaterThanEqual(0),float(2),float(3)))
-    const z=sampleLobe(select(n.z.greaterThanEqual(0),float(4),float(5)))
-    const radiance=x.mul(n.x).mul(n.x).add(y.mul(n.y).mul(n.y)).add(z.mul(n.z).mul(n.z))
-    out.assign(mix(radiance,exterior,outdoors))
+    const n2=n.mul(n)
+    const fx=select(n.x.greaterThanEqual(0),float(0),float(1))
+    const fy=select(n.y.greaterThanEqual(0),float(2),float(3))
+    const fz=select(n.z.greaterThanEqual(0),float(4),float(5))
+    const qF=p.add(n.mul(.185)).sub(gridMin).div(pitch)
+    const uvF=clamp(qF,vec3(0),gridSize.sub(1)).add(.5).div(gridSize)
+    const sampleF=(face:any)=>texture3D(field,vec3(face.add(uvF.x).div(6),uvF.y,uvF.z)).level(lod0).rgb
+    const radF=sampleF(fx).mul(n2.x).add(sampleF(fy).mul(n2.y)).add(sampleF(fz).mul(n2.z))
+    front.assign(mix(radF,extFront,outdoors))
+    if(needBack){
+      const qB=p.sub(n.mul(.185)).sub(gridMin).div(pitch)
+      const uvB=clamp(qB,vec3(0),gridSize.sub(1)).add(.5).div(gridSize)
+      const sampleB=(face:any)=>texture3D(field,vec3(face.add(uvB.x).div(6),uvB.y,uvB.z)).level(lod0).rgb
+      const radB=sampleB(float(1).sub(fx)).mul(n2.x).add(sampleB(float(5).sub(fy)).mul(n2.y)).add(sampleB(float(9).sub(fz)).mul(n2.z))
+      back!.assign(mix(radB,extBack!,outdoors))
+    }
   })
-  return out.mul(Math.PI)
+  return {front:front.mul(Math.PI), back:needBack?back!.mul(Math.PI):null}
 }
 
 const eclipseElectricalTSL=Fn(([atStation]:[any])=>{
@@ -147,11 +158,10 @@ class StationLightingModel extends PhysicalLightingModel {
 
   indirectSpecular(builder:any){
     const {field,weather}=this.opts
-    const ibl=stationLightTSL(field,positionWorld,normalWorld)
+    const {front:ibl,back:backside}=stationLightPairTSL(field,positionWorld,normalWorld,!!this.leafOpt)
     builder.context.iblIrradiance.assign(weather?ibl.mul(1.28):ibl)
     super.indirectSpecular(builder)
-    if(this.leafOpt){
-      const backside=stationLightTSL(field,positionWorld,normalWorld.negate())
+    if(this.leafOpt && backside){
       builder.context.reflectedLight.indirectDiffuse.addAssign(
         backside.mul(this.leafOpt.transmission).mul(.46/Math.PI)
       )
@@ -203,7 +213,7 @@ export class StationNodeMaterial extends MeshStandardNodeMaterial {
     this.opts=opts
     this.cacheKey=[
       opts.moving,!!opts.weather,opts.organic,!!source.userData.sway,!!source.userData.swim,
-      opts.aged,opts.finish,opts.packedRoughness,opts.packedAO,opts.hasEmissive,!!opts.clipFloor
+      opts.aged,opts.finish,opts.packedRoughness,opts.packedAO,opts.hasEmissive,!!source.userData.atlasEmissive,!!source.userData.paintEmissive,!!opts.clipFloor
     ].join('-')
     this.color.copy(source.color)
     this.roughness=source.roughness
@@ -215,7 +225,7 @@ export class StationNodeMaterial extends MeshStandardNodeMaterial {
     this.aoMap=opts.packedAO?null:source.aoMap
     this.aoMapIntensity=source.aoMapIntensity
     this.emissive.copy(source.emissive)
-    this.emissiveMap=source.emissiveMap
+    this.emissiveMap=source.userData.atlasEmissive?null:source.emissiveMap
     this.emissiveIntensity=source.emissiveIntensity
     this.alphaTest=source.alphaTest
     this.alphaToCoverage=source.alphaToCoverage
@@ -233,8 +243,11 @@ export class StationNodeMaterial extends MeshStandardNodeMaterial {
     if(opts.packedAO && source.map){
       this.aoNode=mix(float(1),diffuseColor.a,matRef('aoMapIntensity','float'))
     }
-    if(!opts.weather && opts.hasEmissive){
-      this.emissiveNode=materialEmissive.mul(eclipseElectricalTSL(positionWorld))
+    if(!opts.weather && opts.hasEmissive && !source.userData.atlasEmissive){
+      const baseEm=source.userData.paintEmissive
+        ? diffuseColor.rgb.mul(attribute('emissiveGain','float'))
+        : materialEmissive
+      this.emissiveNode=baseEm.mul(eclipseElectricalTSL(positionWorld))
     }
     if(opts.weather){
       const motion=source.userData.swim?undulateTSL():opts.finish==='riverGrass'?currentTSL():source.userData.sway?flutterTSL():null
@@ -282,11 +295,15 @@ export class StationNodeMaterial extends MeshStandardNodeMaterial {
     const prevColor=this.colorNode
     const reuseMap=!!this.opts.sourceMap && (
       this.opts.packedAO || this.opts.packedRoughness ||
-      this.opts.finish==='groundcover' || this.opts.finish==='crown'
+      this.opts.finish==='groundcover' || this.opts.finish==='crown' ||
+      !!this.userData.atlasEmissive
     )
     if(reuseMap){
       this.sampledMap=matRef('map','texture').toVar()
       this.colorNode=vec4(matRef('color','color').mul(this.sampledMap.rgb),this.sampledMap.a)
+      if(!this.opts.weather && this.userData.atlasEmissive){
+        this.emissiveNode=this.sampledMap.rgb.mul(attribute('emissiveGain','float')).mul(eclipseElectricalTSL(positionWorld))
+      }
     }
     super.setupDiffuseColor(builder)
     this.colorNode=prevColor

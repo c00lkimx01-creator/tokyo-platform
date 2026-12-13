@@ -38,9 +38,8 @@ export async function futureModel(raw:T.Group) {
   await yieldPage()
   await reclaim(raw)
   await yieldPage()
-  const model=await batchScene(raw)
   const materials=new Map<T.MeshStandardMaterial,T.MeshStandardMaterial>()
-  model.traverse(o=>{
+  raw.traverse(o=>{
     if(!(o instanceof T.Mesh) || !(o.material instanceof T.MeshStandardMaterial)) return
     const source=o.material
     if(!materials.has(source)) {
@@ -55,5 +54,5 @@ export async function futureModel(raw:T.Group) {
     }
     o.material=materials.get(source)!
   })
-  return model
+  return batchScene(raw)
 }

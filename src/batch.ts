@@ -2,12 +2,107 @@ import * as T from 'three'
 import { yieldPage } from './startup'
 
 type StaticMesh=T.Mesh<T.BufferGeometry,T.Material>
-type Batch={ meshes: StaticMesh[], material:T.Material, tint:boolean }
+type AtlasSlot={atlas:T.CanvasTexture,id:number,x:number,y:number,w:number,h:number,aw:number,ah:number}
+type Batch={
+  meshes: StaticMesh[]
+  material:T.Material
+  tint:boolean
+  atlasSlots?:Map<T.CanvasTexture,AtlasSlot>
+  emissiveAttr?:boolean
+}
+
+const ATLAS_PAD=8
+const ATLAS_MAX=4096
+const slotCache=new WeakMap<T.CanvasTexture,AtlasSlot>()
+let nextAtlasId=1
+
+function packAtlasTextures(textures:T.CanvasTexture[]){
+  const fresh=textures.filter(t=>!slotCache.has(t))
+  if(!fresh.length)return
+  // Sort by descending height for tight shelf packing.
+  fresh.sort((a,b)=>(b.image.height-a.image.height)||(b.image.width-a.image.width))
+  type Placement={tex:T.CanvasTexture,x:number,y:number,w:number,h:number}
+  type Page={placements:Placement[],width:number,height:number}
+  const pages:Page[]=[]
+  let cur:Placement[]=[], sx=0, sy=0, sh=0, maxW=0
+  const flush=()=>{
+    if(!cur.length)return
+    const w=Math.min(ATLAS_MAX,Math.max(64,Math.ceil(maxW/64)*64))
+    const h=Math.min(ATLAS_MAX,Math.max(64,Math.ceil((sy+sh)/64)*64))
+    pages.push({placements:cur,width:w,height:h})
+    cur=[];sx=0;sy=0;sh=0;maxW=0
+  }
+  for(const tex of fresh){
+    const img=tex.image as HTMLCanvasElement
+    const w=img.width, h=img.height
+    const pw=w+ATLAS_PAD*2, ph=h+ATLAS_PAD*2
+    if(sx+pw>ATLAS_MAX){
+      sy+=sh; sx=0; sh=0
+    }
+    if(sy+ph>ATLAS_MAX){
+      flush()
+    }
+    cur.push({tex,x:sx+ATLAS_PAD,y:sy+ATLAS_PAD,w,h})
+    sx+=pw
+    if(sx>maxW)maxW=sx
+    if(ph>sh)sh=ph
+  }
+  flush()
+  for(const page of pages){
+    const canvas=document.createElement('canvas')
+    canvas.width=page.width
+    canvas.height=page.height
+    const ctx=canvas.getContext('2d')!
+    const atlas=new T.CanvasTexture(canvas)
+    atlas.colorSpace=T.SRGBColorSpace
+    atlas.anisotropy=8
+    const id=nextAtlasId++
+    for(const {tex,x,y,w,h} of page.placements){
+      const img=tex.image as HTMLCanvasElement
+      const p=ATLAS_PAD
+      ctx.drawImage(img,0,0,w,h,x,y,w,h)
+      // Extrude border pixels into the padding to preserve ClampToEdge across mipmaps.
+      ctx.drawImage(img,0,0,w,1,x,y-p,w,p)
+      ctx.drawImage(img,0,h-1,w,1,x,y+h,w,p)
+      ctx.drawImage(img,0,0,1,h,x-p,y,p,h)
+      ctx.drawImage(img,w-1,0,1,h,x+w,y,p,h)
+      ctx.drawImage(img,0,0,1,1,x-p,y-p,p,p)
+      ctx.drawImage(img,w-1,0,1,1,x+w,y-p,p,p)
+      ctx.drawImage(img,0,h-1,1,1,x-p,y+h,p,p)
+      ctx.drawImage(img,w-1,h-1,1,1,x+w,y+h,p,p)
+      slotCache.set(tex,{atlas,id,x,y,w,h,aw:page.width,ah:page.height})
+    }
+  }
+}
+
+function isAtlasMaterial(m:T.Material):m is T.MeshStandardMaterial{
+  if(!(m instanceof T.MeshStandardMaterial))return false
+  const map=m.map
+  if(!(map instanceof T.CanvasTexture))return false
+  if(map.colorSpace!==T.SRGBColorSpace || !map.flipY)return false
+  const img=map.image as HTMLCanvasElement|undefined
+  if(!img || img.width+ATLAS_PAD*2>ATLAS_MAX || img.height+ATLAS_PAD*2>ATLAS_MAX)return false
+  if(m.normalMap||m.roughnessMap||m.aoMap||m.alphaMap||m.metalnessMap)return false
+  if(m.transparent||m.alphaTest||m.vertexColors||m.userData.organic)return false
+  if(m.emissiveMap && (m.emissiveMap!==map || m.emissive.getHex()!==0xffffff))return false
+  if(!m.emissiveMap && m.emissiveIntensity>0 && m.emissive.getHex()!==0)return false
+  return true
+}
+
+function hasClampedUVs(g:T.BufferGeometry){
+  const uv=g.attributes.uv
+  if(!uv)return false
+  for(let i=0;i<uv.count;i++){
+    const u=uv.getX(i), v=uv.getY(i)
+    if(u<-.001||u>1.001||v<-.001||v>1.001)return false
+  }
+  return true
+}
 
 // Untextured paint carries its two surface parameters in the unused UV slot.
 // Consolidate materials without quantizing across the original BRDF buckets.
 async function combine(batch:Batch) {
-  const {meshes,material,tint}=batch
+  const {meshes,material,tint,atlasSlots,emissiveAttr}=batch
   let vertices=0,indices=0
   for(const {geometry:g} of meshes){
     vertices+=g.attributes.position.count
@@ -17,6 +112,7 @@ async function combine(batch:Batch) {
   const normals=new Int16Array(vertices*3)
   const uv=tint?new Uint8Array(vertices*2):new Float32Array(vertices*2)
   const colors=tint?new Uint16Array(vertices*3):material.vertexColors?new Float32Array(vertices*3):null
+  const emissiveGain=emissiveAttr?new Float32Array(vertices):null
   const index=vertices>65535?new Uint32Array(indices):new Uint16Array(indices)
   const v=new T.Vector3(), nm=new T.Matrix3()
   let base=0,offset=0,nextPause=100000
@@ -29,7 +125,9 @@ async function combine(batch:Batch) {
     }
     if (!g.attributes.normal)g.computeVertexNormals()
     const {position:p,normal:n,uv:st,color:c}=g.attributes
-    const {color,roughness,metalness}=source as T.MeshStandardMaterial
+    const srcMat=source as T.MeshStandardMaterial
+    const {color,roughness,metalness}=srcMat
+    const slot=atlasSlots?.get(srcMat.map as T.CanvasTexture)
     const r=Math.round(roughness*10), metal=Math.round(metalness*10)
     nm.getNormalMatrix(m)
     for(let j=0;j<p.count;j++) {
@@ -40,12 +138,23 @@ async function combine(batch:Batch) {
       normals[idx+1]=Math.round(v.y*32767)
       normals[idx+2]=Math.round(v.z*32767)
       if(tint) {
-        uv[(base+j)*2]=Math.round(r*25.5)
-        uv[(base+j)*2+1]=Math.round(metal*25.5)
+        if(emissiveAttr){
+          uv[(base+j)*2]=Math.round(roughness*255)
+          uv[(base+j)*2+1]=Math.round(metalness*255)
+        }else{
+          uv[(base+j)*2]=Math.round(r*25.5)
+          uv[(base+j)*2+1]=Math.round(metal*25.5)
+        }
+      } else if(st && slot) {
+        const u0=Math.max(0,Math.min(1,st.getX(j)))
+        const v0=Math.max(0,Math.min(1,st.getY(j)))
+        uv[(base+j)*2]=(slot.x+u0*slot.w)/slot.aw
+        uv[(base+j)*2+1]=(slot.ah-slot.y-slot.h+v0*slot.h)/slot.ah
       } else if(st) {
         uv[(base+j)*2]=st.getX(j)
         uv[(base+j)*2+1]=st.getY(j)
       }
+      if(emissiveGain) emissiveGain[base+j]=srcMat.emissiveIntensity
       if(colors) {
         if(tint) {
           colors[idx]=Math.round(color.r*65535)
@@ -73,12 +182,16 @@ async function combine(batch:Batch) {
   geo.setAttribute('normal',new T.BufferAttribute(normals,3,true))
   geo.setAttribute('uv',new T.BufferAttribute(uv,2,tint))
   if(colors) geo.setAttribute('color',new T.BufferAttribute(colors,3,tint))
+  if(emissiveGain) geo.setAttribute('emissiveGain',new T.BufferAttribute(emissiveGain,1))
   return new T.Mesh(geo,material)
 }
 
 export async function batchScene(root:T.Group) {
   const batches=new Map<string,Batch>()
   const world=new T.Group()
+  const candidates:StaticMesh[]=[]
+  const atlasCandidates=new Set<T.CanvasTexture>()
+  const disqualified=new Set<T.CanvasTexture>()
   root.updateMatrixWorld(true)
   root.traverseVisible(o=>{
     if(!(o instanceof T.Mesh))return
@@ -90,16 +203,72 @@ export async function batchScene(root:T.Group) {
       world.add(instance)
       return
     }
+    candidates.push(o as StaticMesh)
+    if(isAtlasMaterial(m)){
+      const tex=m.map as T.CanvasTexture
+      if(hasClampedUVs(o.geometry)) atlasCandidates.add(tex)
+      else disqualified.add(tex)
+    }
+  })
+  for(const tex of disqualified) atlasCandidates.delete(tex)
+  packAtlasTextures([...atlasCandidates])
+
+  for(const o of candidates){
+    const m=o.material
     const tint=m instanceof T.MeshStandardMaterial && !m.map && !m.emissiveIntensity &&
       !m.transparent && !m.vertexColors && !m.normalMap && !m.alphaMap && !m.userData.finish && !m.userData.organic
+    const slot=isAtlasMaterial(m) && atlasCandidates.has(m.map as T.CanvasTexture)
+      ? slotCache.get(m.map as T.CanvasTexture) : undefined
+    if(slot){
+      const sm=m as T.MeshStandardMaterial
+      const hasEm=!!(sm.emissiveMap && sm.emissiveIntensity>0)
+      const key=[
+        'atlas',slot.id,sm.userData.finish||'',sm.side,sm.polygonOffset,sm.polygonOffsetUnits,
+        sm.roughness,sm.metalness,sm.color.getHex(),hasEm?1:0
+      ].join('/')
+      if(!batches.has(key)){
+        const material=new T.MeshStandardMaterial({
+          map:slot.atlas,
+          color:sm.color.clone(),
+          roughness:sm.roughness,
+          metalness:sm.metalness,
+          side:sm.side,
+          polygonOffset:sm.polygonOffset,
+          polygonOffsetFactor:sm.polygonOffsetFactor,
+          polygonOffsetUnits:sm.polygonOffsetUnits,
+          emissiveMap:hasEm?slot.atlas:null,
+          emissive:hasEm?0xffffff:0x000000,
+          emissiveIntensity:hasEm?1:0
+        })
+        material.userData={...sm.userData,atlasEmissive:hasEm}
+        batches.set(key,{meshes:[],material,tint:false,atlasSlots:new Map(),emissiveAttr:hasEm})
+      }
+      const b=batches.get(key)!
+      b.atlasSlots!.set(sm.map as T.CanvasTexture,slot)
+      b.meshes.push(o)
+      continue
+    }
+    const paintEm=m instanceof T.MeshStandardMaterial && !m.map && m.emissiveIntensity>0 &&
+      m.emissive.getHex()===m.color.getHex() && !m.emissiveMap &&
+      !m.transparent && !m.vertexColors && !m.normalMap && !m.alphaMap && !m.userData.finish && !m.userData.organic
+    if(paintEm){
+      const key='paintEm/'+m.side
+      if(!batches.has(key)){
+        const material=new T.MeshStandardMaterial({side:m.side,vertexColors:true,emissive:0xffffff,emissiveIntensity:1})
+        material.userData={finish:'paint',paintEmissive:true}
+        batches.set(key,{meshes:[],material,tint:true,emissiveAttr:true})
+      }
+      batches.get(key)!.meshes.push(o)
+      continue
+    }
     const key=tint ? 'paint/'+m.side : m.uuid
     if(!batches.has(key)) {
       const material=tint?new T.MeshStandardMaterial({side:m.side,vertexColors:true}):m
       if(tint)material.userData.finish='paint'
       batches.set(key,{meshes:[],material,tint})
     }
-    batches.get(key)!.meshes.push(o as StaticMesh)
-  })
+    batches.get(key)!.meshes.push(o)
+  }
   await yieldPage()
   let last=performance.now()
   for(const batch of batches.values()){
