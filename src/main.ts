@@ -9,7 +9,7 @@ import { illuminate } from './illumination'
 import { trainSpeed } from './daylight'
 import { checkTextureSupport, readTexture } from './ktx'
 import { loadSurfaces, scuffMap, setScuffMap } from './surface'
-import { compressCanvases, prewarmCompression, releaseCompression } from './compress'
+import { compressCanvases, prewarmCompression, releaseCompression, releaseUploadedCpuMemory } from './compress'
 import { lightMaterials, loadProbes } from './materials'
 import { optics } from './optics'
 import { walker } from './walk'
@@ -53,7 +53,7 @@ async function boot() {
   }
   renderer.onDeviceLost=onLost
   checkTextureSupport(renderer)
-  const compressionReady=prewarmCompression()
+  const compressionReady=prewarmCompression(renderer)
   ui.progress(2)
   let loaded=0
   function loadedAsset<A extends T.Texture>(asset:A){
@@ -109,7 +109,7 @@ async function boot() {
   ui.progress(86)
   await yieldPage()
   const train=await passingTrain(scene,probes)
-  releaseCompression()
+  await releaseCompression()
   const particles=dust(scene,sun)
   const pollen=dust(later,futureSun)
   const lift=suspendedDebris(scene)
@@ -135,6 +135,11 @@ async function boot() {
   walk(0,0)
   ui.progress(90)
   await film.prepare(i=>ui.progress(91+2*i))
+  releaseUploadedCpuMemory(
+    renderer,
+    [scene,later],
+    [sky,summer,probes,afterlight,weather.erosion,weather.bank,weather.waves]
+  )
   renderer.onDeviceLost=()=>{}
   if(lost)return
   if(width!==innerWidth||height!==innerHeight||dpr!==devicePixelRatio)layout()
@@ -171,7 +176,7 @@ async function boot() {
   ui.ready()
 }
 boot().catch(error=>{
-  releaseCompression()
+  void releaseCompression()
   console.error(error)
   ui.fail(error)
 })
