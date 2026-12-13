@@ -33,9 +33,40 @@ export function walker(canvas:HTMLCanvasElement, camera:T.PerspectiveCamera, ui:
   const help=(show:boolean)=>document.body.classList.toggle('help',show)
   let pitch=start.pitch,yaw=start.yaw,height=1.564,roll=0
   let aim=yaw,tilt=pitch,cycle=0,weight=0,crouch=0
-  let dragging=false
+  let dragging=false, crouchToggle=false
+  let lookPointerId:number|null=null, lookX=0, lookY=0
+  let stickPointerId:number|null=null, stickX=0, stickY=0
   let turnFrom:number|undefined
   let tiltFrom=0, manual=false
+  const stick=document.getElementById('stick')
+  const stickKnob=document.getElementById('stickKnob')
+  const btnCrouch=document.getElementById('btnCrouch')
+  const btnMute=document.getElementById('btnMute')
+  const btnRestart=document.getElementById('btnRestart')
+  function resetStick(){
+    stickPointerId=null
+    stickX=0; stickY=0
+    stick?.classList.remove('active')
+    if(stickKnob)stickKnob.style.transform=''
+  }
+  function updateStick(clientX:number,clientY:number){
+    if(!stick||!stickKnob)return
+    const rect=stick.getBoundingClientRect()
+    const radius=rect.width*.34
+    const dx=clientX-(rect.left+rect.width*.5)
+    const dy=clientY-(rect.top+rect.height*.5)
+    const dist=Math.hypot(dx,dy)
+    const clamped=Math.min(dist,radius)
+    const nx=dist>0?dx/dist:0, ny=dist>0?dy/dist:0
+    const mag=clamped/radius
+    stickKnob.style.transform=`translate(${(nx*clamped).toFixed(1)}px,${(ny*clamped).toFixed(1)}px)`
+    if(mag<.08){stickX=0;stickY=0}
+    else{
+      const scaled=(mag-.08)/.92
+      stickX=nx*scaled
+      stickY=-ny*scaled
+    }
+  }
   function move(dx:number,dy:number) {
     if(transit.seconds>=0 && (dx||dy))manual=true
     aim-=clamp(dx,-350,350)*.00192
@@ -50,7 +81,21 @@ export function walker(canvas:HTMLCanvasElement, camera:T.PerspectiveCamera, ui:
   const clear=()=>{
     keys.clear()
     dragging=false
+    lookPointerId=null
+    resetStick()
     velocity.set(0,0)
+  }
+  function restart(){
+    pos.set(start.x,start.z)
+    aim=yaw=start.yaw
+    tilt=pitch=start.pitch
+    height=1.564
+    roll=cycle=weight=crouch=0
+    crouchToggle=false
+    btnCrouch?.setAttribute('aria-pressed','false')
+    transit.restart()
+    begin()
+    clear()
   }
   document.addEventListener('pointerlockchange',()=>{
     clear()
@@ -59,7 +104,18 @@ export function walker(canvas:HTMLCanvasElement, camera:T.PerspectiveCamera, ui:
   window.addEventListener('blur',()=>{clear();audio.pause()})
   window.addEventListener('focus',()=>{if(transit.running)audio.start()})
   canvas.addEventListener('pointerdown',event=>{
-    if(event.button!==0||!document.body.classList.contains('ready'))return
+    if(!document.body.classList.contains('ready'))return
+    if(event.pointerType==='touch'){
+      begin()
+      if(lookPointerId===null){
+        lookPointerId=event.pointerId
+        lookX=event.clientX
+        lookY=event.clientY
+        try { canvas.setPointerCapture(event.pointerId) } catch { /* ignore */ }
+      }
+      return
+    }
+    if(event.button!==0)return
     dragging=true
     begin()
     canvas.focus()
@@ -68,6 +124,43 @@ export function walker(canvas:HTMLCanvasElement, camera:T.PerspectiveCamera, ui:
       try {void canvas.requestPointerLock?.()?.catch(()=>{})} catch { /* drag */ }
     }
   })
+  canvas.addEventListener('pointermove',event=>{
+    if(event.pointerType==='touch' && event.pointerId===lookPointerId){
+      const dx=event.clientX-lookX, dy=event.clientY-lookY
+      lookX=event.clientX; lookY=event.clientY
+      move(dx*1.45,dy*1.45)
+    }
+  })
+  const endLook=(event:PointerEvent)=>{
+    if(event.pointerId===lookPointerId)lookPointerId=null
+  }
+  canvas.addEventListener('pointerup',endLook)
+  canvas.addEventListener('pointercancel',endLook)
+  // iOS Safari reliably unlocks AudioContext on touchend as well as pointerdown.
+  canvas.addEventListener('touchend',()=>{if(transit.running)audio.start()},{passive:true})
+
+  if(stick){
+    stick.addEventListener('pointerdown',event=>{
+      if(!document.body.classList.contains('ready') || stickPointerId!==null)return
+      event.stopPropagation()
+      begin()
+      stickPointerId=event.pointerId
+      stick.classList.add('active')
+      try { stick.setPointerCapture(event.pointerId) } catch { /* ignore */ }
+      updateStick(event.clientX,event.clientY)
+    })
+    stick.addEventListener('pointermove',event=>{
+      if(event.pointerId!==stickPointerId)return
+      event.stopPropagation()
+      updateStick(event.clientX,event.clientY)
+    })
+    const endStick=(event:PointerEvent)=>{
+      if(event.pointerId===stickPointerId)resetStick()
+    }
+    stick.addEventListener('pointerup',endStick)
+    stick.addEventListener('pointercancel',endStick)
+  }
+
   window.addEventListener('pointerup',()=>{dragging=false})
   window.addEventListener('mousemove',e=>{
     if(locked()||dragging)move(e.movementX,e.movementY)
@@ -78,26 +171,27 @@ export function walker(canvas:HTMLCanvasElement, camera:T.PerspectiveCamera, ui:
     transit.travel()
     canvas.focus()
   }
-  document.querySelectorAll('#cross,#returnHint').forEach(button=>button.addEventListener('click',cross))
+  document.querySelectorAll('#cross,#mobileCross,#returnHint').forEach(button=>button.addEventListener('click',cross))
+  btnCrouch?.addEventListener('click',()=>{
+    begin()
+    crouchToggle=!crouchToggle
+    btnCrouch.setAttribute('aria-pressed',String(crouchToggle))
+  })
+  btnMute?.addEventListener('click',()=>{
+    begin()
+    const muted=audio.toggle()
+    btnMute.setAttribute('aria-pressed',String(muted))
+  })
+  btnRestart?.addEventListener('click',restart)
   window.addEventListener('keydown',e=>{
     if(e.metaKey||e.ctrlKey||e.altKey||e.repeat||!document.body.classList.contains('ready'))return
     if(e.code==='KeyF'){ui.toggleReflections();return}
     if(e.code==='KeyH'){document.body.classList.toggle('help'); return}
-    if(e.code==='KeyM'){audio.toggle(); return}
+    if(e.code==='KeyM'){const muted=audio.toggle();btnMute?.setAttribute('aria-pressed',String(muted));return}
     if(e.code==='KeyP'){ui.togglePerf();return}
     if(e.code==='KeyT'){e.preventDefault();cross();return}
     if(e.code==='Escape'){clear();help(true);return}
-    if(e.code==='KeyR'){
-      pos.set(start.x,start.z)
-      aim=yaw=start.yaw
-      tilt=pitch=start.pitch
-      height=1.564
-      roll=cycle=weight=crouch=0
-      transit.restart()
-      begin()
-      clear()
-      return
-    }
+    if(e.code==='KeyR'){restart();return}
     if(!/^(Key[WASDC]|ShiftLeft|ShiftRight|Arrow(Up|Down|Left|Right))$/.test(e.code))return
     e.preventDefault()
     keys.add(e.code)
@@ -112,7 +206,9 @@ export function walker(canvas:HTMLCanvasElement, camera:T.PerspectiveCamera, ui:
       turnFrom=undefined
     }
     move(857*dt*(down('ArrowRight')-down('ArrowLeft')),631*dt*(down('ArrowDown')-down('ArrowUp')))
-    const strafe=down('KeyD')-down('KeyA'), forward=down('KeyW')-down('KeyS')
+    const strafe=clamp(down('KeyD')-down('KeyA')+stickX,-1,1)
+    const forward=clamp(down('KeyW')-down('KeyS')+stickY,-1,1)
+    const stickMag=Math.hypot(stickX,stickY)
     // Only a stationary viewer glances up automatically. Any look or walking
     // input takes over immediately, from the angle already on screen.
     if(!transit.manual && time>.4 && time<4.5) {
@@ -127,10 +223,13 @@ export function walker(canvas:HTMLCanvasElement, camera:T.PerspectiveCamera, ui:
     }
     yaw=damp(yaw,aim,26,dt)
     pitch=damp(pitch,tilt,25,dt)
-    crouch=damp(crouch,down('KeyC'),10,dt)
-    const pace=(down('ShiftLeft')||down('ShiftRight')?3.12:1.69)*(1-crouch*.58)
+    crouch=damp(crouch,Math.max(down('KeyC'),crouchToggle?1:0),10,dt)
+    const fast=down('ShiftLeft')||down('ShiftRight')||stickMag>.85
+    const pace=(fast?3.12:1.69)*(1-crouch*.58)
+    const moveScale=Math.min(1,Math.hypot(strafe,forward))
     const sin=Math.sin(yaw),cos=Math.cos(yaw)
-    target.set(strafe*cos-forward*sin,-forward*cos-strafe*sin).normalize().multiplyScalar(pace)
+    target.set(strafe*cos-forward*sin,-forward*cos-strafe*sin)
+    if(target.lengthSq()>0)target.normalize().multiplyScalar(pace*moveScale)
     velocity.lerp(target,1-Math.exp(-dt*(target.lengthSq()?10:14)))
     last.copy(pos)
     pos.addScaledVector(velocity,dt)

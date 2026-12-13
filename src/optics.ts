@@ -12,6 +12,7 @@ import { createTimeFrontTSL } from './chronology'
 import { createShallowsTSL, reflectionView } from './water'
 import { ripples } from './waterline'
 import { gpuReady, uploadCanvases } from './startup'
+import { isMobile } from './device'
 import type { AgeMaps } from './patina'
 
 function makeTarget(useRG11B10:boolean, depthBuffer=false, alpha=false) {
@@ -605,7 +606,9 @@ export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, curr
 
   return {
     resize(w:number,h:number) {
-      const scale=Math.min(1.6,window.devicePixelRatio,Math.sqrt(3500000/(w*h)))
+      const maxDpr=isMobile?1.35:1.6
+      const pixelBudget=isMobile?1250000:3500000
+      const scale=Math.min(maxDpr,window.devicePixelRatio,Math.sqrt(pixelBudget/(w*h)))
       const width=Math.ceil(w*scale), height=Math.ceil(h*scale)
       renderer.setSize(width,height,false)
       px.value.set(1/width,1/height)

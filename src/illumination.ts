@@ -8,6 +8,7 @@ import { solarPower, skyRadianceTSL, sunDir, summerSun, summerPower } from './da
 import { createEclipseSky, turbulence } from './singularity'
 import { transit } from './transit'
 import { gpuReady, uploadCanvases } from './startup'
+import { isMobile } from './device'
 
 // Directional shadows here are opaque depth-only (PCFShadowMap, no transmitted color),
 // so omit the unused 8192x4096 RGBA8 color attachment (128 MiB per scene).
@@ -108,7 +109,7 @@ export async function illuminate(scene:T.Scene, renderer:WebGPURenderer, panoram
   const {shadow}=sun
   const backend=renderer.backend as unknown as {device?:{limits:{maxTextureDimension2D:number}}}
   const max=backend.device?.limits.maxTextureDimension2D??8192
-  const w=Math.min(8192,max)
+  const w=Math.min(isMobile?4096:8192,max)
   shadow.mapSize.set(w,w/2)
   Object.assign(shadow.camera,{left:-46,right:46,bottom:-22,top:24,near:2,far:223})
   if(future)Object.assign(shadow.camera,{left:-54,right:54,bottom:-38,top:38})

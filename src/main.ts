@@ -1,7 +1,8 @@
 import * as T from 'three'
 import { PMREMGenerator, WebGPURenderer } from 'three/webgpu'
 import { buildModel, futureModel } from './model'
-import { batchScene } from './batch'
+import { batchScene, setMaxAtlasSize } from './batch'
+import { isMobile } from './device'
 import { sectionStation } from './visibility'
 import { ageMaps, breeze } from './patina'
 import { stationUI, StartupError } from './ui'
@@ -54,6 +55,8 @@ async function boot() {
   }
   renderer.onDeviceLost=onLost
   checkTextureSupport(renderer)
+  const maxTexDim=(renderer.backend as unknown as {device?:{limits?:{maxTextureDimension2D?:number}}}).device?.limits?.maxTextureDimension2D??4096
+  setMaxAtlasSize(isMobile?Math.min(4096,maxTexDim):maxTexDim)
   const compressionReady=prewarmCompression(renderer)
   ui.progress(2)
   let loaded=0
@@ -119,16 +122,21 @@ async function boot() {
   const film=optics(renderer,camera,{scene,sun},{scene:later,sun:futureSun},weather)
   const perf=perfMonitor(renderer,showPerf)
   ui.bindPerf(()=>perf.toggle())
+  ui.syncPerf(showPerf)
   const walk=walker(canvas,camera,ui)
   if(startInFuture){
     transit.travel()
     transit.age.value=1
   }
   function layout() {
-    camera.aspect=innerWidth/innerHeight
-    camera.fov=T.MathUtils.clamp(68-(camera.aspect-1)*9,52,67)
+    const vw=window.visualViewport?.width??innerWidth
+    const vh=window.visualViewport?.height??innerHeight
+    camera.aspect=vw/vh
+    camera.fov=camera.aspect<1
+      ? T.MathUtils.clamp(68+(1-camera.aspect)*28,67,84)
+      : T.MathUtils.clamp(68-(camera.aspect-1)*9,52,67)
     camera.updateProjectionMatrix()
-    film.resize(innerWidth,innerHeight)
+    film.resize(vw,vh)
   }
   const width=innerWidth,height=innerHeight,dpr=devicePixelRatio
   layout()
@@ -146,6 +154,7 @@ async function boot() {
   if(lost)return
   if(width!==innerWidth||height!==innerHeight||dpr!==devicePixelRatio)layout()
   window.addEventListener('resize',layout)
+  window.visualViewport?.addEventListener('resize',layout)
   let prev=performance.now(),elapsed=0,dustTime=0
   function frame(now:number) {
     const dt=Math.max(0,Math.min((now-prev)*.001,.072))

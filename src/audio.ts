@@ -235,6 +235,7 @@ export class Soundscape {
   toggle(){
     this.muted=!this.muted
     this.master?.gain.setTargetAtTime(this.muted?0:.24,this.ctx!.currentTime,.04)
+    return this.muted
   }
   pause(){void this.ctx?.suspend()}
 }

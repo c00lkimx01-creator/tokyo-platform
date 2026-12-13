@@ -12,8 +12,12 @@ type Batch={
 }
 
 const ATLAS_PAD=4
-// 4160 allows two 2048px+pad (2056px) signs side-by-side without wasting a 2040px strip.
-const ATLAS_MAX=4160
+// 4160 allows two 2048px+pad (2056px) signs side-by-side on 8K-capable GPUs;
+// automatically clamped to device maxTextureDimension2D (e.g. 4096 on mobile).
+let atlasMax=4160
+export function setMaxAtlasSize(limit:number) {
+  atlasMax=Math.max(1024,Math.min(4160,limit))
+}
 const slotCache=new WeakMap<T.CanvasTexture,AtlasSlot>()
 let nextAtlasId=1
 
@@ -71,7 +75,7 @@ function maxRectsPack(items:{tex:T.CanvasTexture,w:number,h:number}[]){
       }
     }
     if(!bestPage){
-      bestPage={free:[{x:0,y:0,w:ATLAS_MAX,h:ATLAS_MAX}],placements:[],maxX:0,maxY:0}
+      bestPage={free:[{x:0,y:0,w:atlasMax,h:atlasMax}],placements:[],maxX:0,maxY:0}
       pages.push(bestPage)
       bestRect=bestPage.free[0]
     }
@@ -84,8 +88,8 @@ function maxRectsPack(items:{tex:T.CanvasTexture,w:number,h:number}[]){
 
   return pages.map(p=>({
     placements:p.placements,
-    width:Math.min(ATLAS_MAX,Math.max(16,Math.ceil(p.maxX/16)*16)),
-    height:Math.min(ATLAS_MAX,Math.max(16,Math.ceil(p.maxY/16)*16))
+    width:Math.min(atlasMax,Math.max(16,Math.ceil(p.maxX/16)*16)),
+    height:Math.min(atlasMax,Math.max(16,Math.ceil(p.maxY/16)*16))
   }))
 }
 
@@ -129,7 +133,7 @@ function isAtlasMaterial(m:T.Material):m is T.MeshStandardMaterial{
   if(!(map instanceof T.CanvasTexture))return false
   if(map.colorSpace!==T.SRGBColorSpace || !map.flipY)return false
   const img=map.image as HTMLCanvasElement|undefined
-  if(!img || img.width+ATLAS_PAD*2>ATLAS_MAX || img.height+ATLAS_PAD*2>ATLAS_MAX)return false
+  if(!img || img.width+ATLAS_PAD*2>atlasMax || img.height+ATLAS_PAD*2>atlasMax)return false
   if(m.normalMap||m.roughnessMap||m.aoMap||m.alphaMap||m.metalnessMap)return false
   if(m.transparent||m.alphaTest||m.vertexColors||m.userData.organic)return false
   if(m.emissiveMap && (m.emissiveMap!==map || m.emissive.getHex()!==0xffffff))return false
