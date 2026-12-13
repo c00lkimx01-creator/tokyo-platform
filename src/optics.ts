@@ -13,29 +13,43 @@ import { createShallowsTSL, reflectionView } from './water'
 import { ripples } from './waterline'
 import { gpuReady, uploadCanvases } from './startup'
 import type { AgeMaps } from './patina'
+import type { AAMode } from './ui'
 
-function makeTarget(useRG11B10:boolean, depthBuffer=false, alpha=false) {
+function makeTarget(useRG11B10:boolean, depthBuffer=false, alpha=false, samples=0) {
   const rg11=!alpha && useRG11B10
   return new T.RenderTarget(1,1,{
-    depthBuffer,samples:depthBuffer?4:0,
+    depthBuffer,samples,
     format:rg11?T.RGBFormat:T.RGBAFormat,
     type:rg11?T.UnsignedInt101111Type:T.HalfFloatType,
     storeMultisampledColorBuffer:false,
-    storeMultisampledDepthBuffer:depthBuffer
+    storeMultisampledDepthBuffer:depthBuffer && samples>0
   })
 }
 
+// 8-sample Halton (2, 3) sub-pixel jitter sequence centered in [-0.5, +0.5] px.
+const HALTON:readonly [number,number][]=[
+  [.5-1/2, .5-1/3],
+  [.5-1/4, .5-2/3],
+  [.5-3/4, .5-1/9],
+  [.5-1/8, .5-4/9],
+  [.5-5/8, .5-7/9],
+  [.5-3/8, .5-2/9],
+  [.5-7/8, .5-5/9],
+  [.5-1/16, .5-8/9],
+]
+
 type World={scene:T.Scene,sun:T.DirectionalLight}
-export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, current:World, future:World, weather:AgeMaps) {
+export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, current:World, future:World, weather:AgeMaps, initialAA:AAMode='msaa') {
   const useRG11B10=renderer.hasFeature('rg11b10ufloat-renderable')
-  // Scene targets render transparent glass and additive particles, which require
-  // an alpha output channel in WebGPU render pipelines.
-  const frame=makeTarget(useRG11B10,true,true)
-  // Floating-point depth keeps centimetre-scale detail on the far skyline.
-  frame.depthTexture=new T.DepthTexture(1,1,T.FloatType)
-  // Resolve 4x MSAA depth once into a 1x R32F linear view-depth buffer (-p.z)
-  // so AO, SSR, shafts and motion blur get 4x better cache density and skip
-  // per-tap 4x4 matrix unprojection.
+  // Allocate either 4x MSAA or 1x + TRAA ping-pong targets on demand so unused
+  // mode buffers don't occupy GPU memory.
+  const frameMSAA=makeTarget(useRG11B10,true,true,4)
+  frameMSAA.depthTexture=new T.DepthTexture(1,1,T.FloatType)
+  const frame1x=makeTarget(useRG11B10,true,true,0)
+  frame1x.depthTexture=new T.DepthTexture(1,1,T.FloatType)
+  const taaHistory=[makeTarget(useRG11B10),makeTarget(useRG11B10)]
+  // Resolve scene depth (4x MSAA or 1x) once into a 1x R32F linear view-depth buffer (-p.z)
+  // so AO, SSR, TRAA, shafts and motion blur share one format and skip per-tap unprojection.
   const linearZ=new T.RenderTarget(1,1,{
     depthBuffer:false,samples:0,format:T.RedFormat,type:T.FloatType,
     minFilter:T.NearestFilter,magFilter:T.NearestFilter
@@ -64,6 +78,8 @@ export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, curr
   const raysMaxCoord=uniform(new T.Vector2(0,0))
   const projScale=uniform(new T.Vector2(1,1))
   const unproject=uniform(camera.projectionMatrixInverse)
+  const jitterNDC=uniform(new T.Vector2(0,0))
+  const taaResetU=uniform(1)
   const cameraWorld=uniform(camera.matrixWorld)
   const sunDirU=uniform(sunDir.clone())
   const shadowTex=texture(current.sun.shadow.map!.depthTexture!)
@@ -72,7 +88,7 @@ export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, curr
   const toSRGB=uniform(1)
 
   const downTexel=uniform(new T.Vector2())
-  const downFrame=texture(frame.texture)
+  const downFrame=texture(frameMSAA.texture)
 
   const sunStartU=uniform(new T.Vector3())
   const viewToSunU=uniform(new T.Matrix3())
@@ -187,12 +203,14 @@ export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, curr
   }
 
   const lod0=float(0)
-  // Linearise 4x MSAA depth once into a 1x R32F texture (-viewZ).
-  const resolveZ=quad(Fn(()=>{
-    const z=texture(frame.depthTexture!,uv()).r
+  // Linearise scene depth once into a 1x R32F texture (-viewZ) for both 4x MSAA and 1x paths.
+  const makeResolveZ=(depthTex:T.DepthTexture)=>quad(Fn(()=>{
+    const z=texture(depthTex,uv()).r
     const h=unproject.mul(vec4(0,0,z,1))
     return vec4(h.z.negate().div(h.w),0,0,1)
   })())
+  const resolveZMSAA=makeResolveZ(frameMSAA.depthTexture!)
+  const resolveZ1x=makeResolveZ(frame1x.depthTexture!)
 
   // Half-resolution 18-tap horizon AO pass storing [ao, linearZ].
   const aoPass=quad(Fn(()=>{
@@ -238,7 +256,7 @@ export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, curr
   const blurNext=makeBlur(false)
 
   const reflected=reflectionView(weather.bank,useRG11B10)
-  const dryTex=texture(frame.texture)
+  const dryTex=texture(frameMSAA.texture)
   const water=quad(createShallowsTSL({
     st:stNode(),point,readLinearZ,contact,rtUV,cameraWorld,projScale,sunDir:sunDirU,shadowTex,worldToSun,
     time:timeU,erosion:weather.erosion,bank:weather.bank,waves:weather.waves,steps:ripples,
@@ -246,8 +264,115 @@ export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, curr
     stationProbe:future.scene.environment!,dry:dryTex
   }))
 
-  const sceneHDR=texture(frame.texture)
+  const sceneHDR=texture(frameMSAA.texture)
+  const floodedTex=texture(flooded.texture)
+  const taaCurTex=texture(frame1x.texture)
+  const taaHistTex=texture(taaHistory[0].texture)
   const blurTex=blur.map(rt=>texture(rt.texture))
+
+  // TRAA resolve pass: 3x3 closest-depth dilation + moving-train velocity +
+  // 5-tap Catmull-Rom history + Reinhard/YCoCg variance clipping.
+  const toYCoCg=(c:any)=>{
+    const co=c.r.sub(c.b)
+    const t=c.b.add(co.mul(.5))
+    const cg=c.g.sub(t)
+    const y=t.add(cg.mul(.5))
+    return vec3(y,co,cg)
+  }
+  const fromYCoCg=(ycc:any)=>{
+    const t=ycc.x.sub(ycc.z.mul(.5))
+    const g=ycc.z.add(t)
+    const b=t.sub(ycc.y.mul(.5))
+    const r=b.add(ycc.y)
+    return max(vec3(r,g,b),vec3(0))
+  }
+  const tonemapTAA=(c:any)=>{
+    const l=dot(c,vec3(.2126,.7152,.0722))
+    return c.div(float(1).add(max(l,0)))
+  }
+  const untonemapTAA=(c:any)=>{
+    const l=dot(c,vec3(.2126,.7152,.0722))
+    return c.div(max(float(1).sub(l),.001))
+  }
+  const sampleHistoryCatmullRom=(uvRT:any)=>{
+    const pos=uvRT.mul(res)
+    const tc1=floor(pos.sub(.5)).add(.5)
+    const f=pos.sub(tc1)
+    const f2=f.mul(f), f3=f2.mul(f)
+    const w0=f2.sub(f3.mul(.5)).sub(f.mul(.5))
+    const w1=f3.mul(1.5).sub(f2.mul(2.5)).add(1)
+    const w3=f3.mul(.5).sub(f.mul(.5))
+    const w2=float(1).sub(w0).sub(w1).sub(w3)
+    const w12=w1.add(w2)
+    const tc0=tc1.sub(1).mul(px)
+    const tc3=tc1.add(2).mul(px)
+    const tc12=tc1.add(w2.div(w12)).mul(px)
+    const s0=taaHistTex.sample(vec2(tc12.x,tc0.y)).level(lod0).rgb.mul(w12.x.mul(w0.y))
+    const s1=taaHistTex.sample(vec2(tc0.x,tc12.y)).level(lod0).rgb.mul(w0.x.mul(w12.y))
+    const s2=taaHistTex.sample(vec2(tc12.x,tc12.y)).level(lod0).rgb.mul(w12.x.mul(w12.y))
+    const s3=taaHistTex.sample(vec2(tc3.x,tc12.y)).level(lod0).rgb.mul(w3.x.mul(w12.y))
+    const s4=taaHistTex.sample(vec2(tc12.x,tc3.y)).level(lod0).rgb.mul(w12.x.mul(w3.y))
+    const norm=w12.x.mul(w0.y).add(w0.x.mul(w12.y)).add(w12.x.mul(w12.y)).add(w3.x.mul(w12.y)).add(w12.x.mul(w3.y))
+    return max(s0.add(s1).add(s2).add(s3).add(s4).div(norm),vec3(0))
+  }
+  const taaPass=quad(Fn(()=>{
+    const u=stNode()
+    const c0=clamp(floor(vec2(u.x,u.y.oneMinus()).mul(res)),vec2(0),maxCoord)
+    const loadCur=(ic:any)=>taaCurTex.sample(vec2(ic).add(.5).mul(px)).level(lod0).rgb
+    const centerRaw=loadCur(c0)
+    const out=centerRaw.toVar()
+    If(taaResetU.lessThan(.5),()=>{
+      const m1=vec3(0).toVar()
+      const m2=vec3(0).toVar()
+      const bestD=float(1e9).toVar()
+      const bestOff=vec2(0).toVar()
+      for(let oy=-1;oy<=1;oy++){
+        for(let ox=-1;ox<=1;ox++){
+          const c=clamp(c0.add(vec2(ox,oy)),vec2(0),maxCoord)
+          const d=textureLoad(linearZ.texture,ivec2(c)).r
+          If(d.lessThan(bestD),()=>{
+            bestD.assign(d)
+            bestOff.assign(vec2(ox,-oy))
+          })
+          const cYCC=toYCoCg(tonemapTAA(loadCur(c)))
+          m1.addAssign(cYCC)
+          m2.addAssign(cYCC.mul(cYCC))
+        }
+      }
+      const mean=m1.div(9)
+      const sigma=pow(max(m2.div(9).sub(mean.mul(mean)),vec3(0)),vec3(.5))
+      const cMin=mean.sub(sigma.mul(1.25))
+      const cMax=mean.add(sigma.mul(1.25))
+
+      const dilatedU=u.add(bestOff.mul(px))
+      const ndcUnj=dilatedU.mul(2).sub(1).sub(jitterNDC)
+      const pView=vec3(ndcUnj.mul(projScale).mul(bestD),bestD.negate())
+      const world=cameraWorld.mul(vec4(pView,1)).xyz.toVar()
+      const onCar=abandoned.lessThan(.5)
+        .and(abs(world.x.add(5.99)).lessThan(1.55))
+        .and(world.z.lessThan(nose))
+        .and(world.z.greaterThan(nose.sub(trainLength)))
+        .and(world.y.greaterThan(-.9))
+        .and(world.y.lessThan(3.99))
+      If(onCar,()=>{world.z.subAssign(transit.velocity.mul(deltaU))})
+      const before=previousView.mul(vec4(world,1))
+      const prevUVHit=before.xy.div(max(before.w,.0001)).mul(.5).add(.5)
+      const jitterUV=jitterNDC.mul(.5)
+      const vel=dilatedU.sub(jitterUV).sub(prevUVHit)
+      const histUV=u.sub(vel)
+      const inBounds=histUV.x.greaterThan(0).and(histUV.y.greaterThan(0)).and(histUV.x.lessThan(1)).and(histUV.y.lessThan(1)).and(before.w.greaterThan(.01))
+      If(inBounds,()=>{
+        const histRGB=sampleHistoryCatmullRom(rtUV(histUV))
+        const histYCC=clamp(toYCoCg(tonemapTAA(histRGB)),cMin,cMax)
+        const curYCC=toYCoCg(tonemapTAA(centerRaw))
+        const motionPx=length(vel.div(px))
+        const alpha=mix(.08,.22,clamp(motionPx.mul(.25),0,1))
+        const blended=mix(histYCC,curYCC,alpha)
+        out.assign(untonemapTAA(fromYCoCg(blended)))
+      })
+    })
+    return vec4(out,1)
+  })())
 
   const sampleBilateralVolume=Fn(([u,pz]:[any,any])=>{
     const f=vec2(u.x,u.y.oneMinus()).mul(raysRes).sub(.5)
@@ -388,7 +513,7 @@ export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, curr
     tone.mulAssign(mix(vec3(1),mix(vec3(.78,.996,1.17),vec3(1.014,1.005,.978),smoothstep(.03,.55,luma)),abandoned))
     tone.addAssign(vec3(.0015,.006,.012).add(vec3(.006,.012,.013).mul(abandoned)).mul(smoothstep(0,.32,luma).oneMinus()))
     const linearOut=max(tone,vec3(0))
-    const depth=select(abandoned.greaterThan(.5),centerSample.a,max(1,p.z.negate()))
+    const depth=select(abandoned.greaterThan(.5),floodedTex.sample(uvRT).level(lod0).a,max(1,p.z.negate()))
     const srgbOut:any=sRGBTransferOETF(linearOut)
     const encoded:any=select(toSRGB.greaterThan(.5),srgbOut,linearOut)
     const grain=noise(fragCoord().add(fract(timeU.mul(13)).mul(243))).sub(.5)
@@ -400,8 +525,29 @@ export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, curr
     stNode(),rtUV,present.texture,ruins.texture,weather.erosion,transit.age,timeU
   ))
 
+  let aaMode:AAMode=initialAA
+  let curW=1, curH=1
+  let taaIndex=0, taaFrame=0, taaLastEra=-1
+
+  function syncAATargets(){
+    if(aaMode==='msaa'){
+      frameMSAA.setSize(curW,curH)
+      if(frame1x.width>1){frame1x.setSize(1,1);frame1x.dispose()}
+      for(const rt of taaHistory)if(rt.width>1){rt.setSize(1,1);rt.dispose()}
+    }else{
+      frame1x.setSize(curW,curH)
+      for(const rt of taaHistory)rt.setSize(curW,curH)
+      if(frameMSAA.width>1){frameMSAA.setSize(1,1);frameMSAA.dispose()}
+    }
+    taaLastEra=-1
+  }
+
   function renderWorld(world:World,output:T.RenderTarget|null) {
     const after=world===future
+    const useTRAA=aaMode==='traa'
+    const singleEra=output===null
+    const eraId=after?1:0
+    const resetTAA=!singleEra || taaLastEra!==eraId
     sunDirU.value.copy(after?summerSun:sunDir)
     shadowTex.value=world.sun.shadow.map!.depthTexture!
     worldToSun.value.copy(world.sun.shadow.matrix)
@@ -409,8 +555,9 @@ export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, curr
     abandoned.value=after?1:0
     exposureU.value=after?1.15:1.08
     toSRGB.value=output===null?1:0
+    const pe=camera.projectionMatrix.elements
     projScale.value.set(camera.projectionMatrixInverse.elements[0],camera.projectionMatrixInverse.elements[5])
-    // Precompute view-space sun projection and motion flag once on CPU.
+    // Precompute view-space sun projection and motion flag once on CPU (unjittered).
     screenSun.copy(sunDirU.value).transformDirection(camera.matrixWorldInverse)
     sunDirViewU.value.copy(screenSun)
     const depth=-screenSun.z
@@ -427,20 +574,49 @@ export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, curr
     let moved=false
     for(let i=0;i<16;i++)if(currentVP.elements[i]!==previous.elements[i]){moved=true;break}
     hasMotionU.value=moved||(!after&&transit.running&&transit.velocity.value!==0)?1:0
-    renderer.setRenderTarget(frame)
+
+    let jx=0, jy=0
+    if(useTRAA && singleEra){
+      const [hx,hy]=HALTON[taaFrame&7]
+      jx=hx*2*px.value.x
+      jy=hy*2*px.value.y
+      pe[8]=jx; pe[9]=jy
+      taaFrame++
+    }
+    jitterNDC.value.set(jx,jy)
+    const activeFrame=useTRAA?frame1x:frameMSAA
+    renderer.setRenderTarget(activeFrame)
     renderer.render(world.scene,camera)
+    pe[8]=0; pe[9]=0
+
     renderer.setRenderTarget(linearZ)
-    resolveZ.render(renderer)
+    ;(useTRAA?resolveZ1x:resolveZMSAA).render(renderer)
     renderer.setRenderTarget(aoRT)
     aoPass.render(renderer)
     if(after){
+      dryTex.value=activeFrame.texture
       reflected.draw(renderer,world.scene,camera,timeU.value)
       renderer.setRenderTarget(flooded)
       water.render(renderer)
     }
     renderer.setRenderTarget(rays)
     volume.render(renderer)
-    const radiance=after?flooded:frame
+    const rawRadiance=after?flooded:activeFrame
+    let radiance=rawRadiance
+    if(useTRAA && singleEra){
+      const histSrc=taaHistory[taaIndex]
+      const histDst=taaHistory[1-taaIndex]
+      taaCurTex.value=rawRadiance.texture
+      taaHistTex.value=histSrc.texture
+      taaResetU.value=resetTAA?1:0
+      renderer.setRenderTarget(histDst)
+      taaPass.render(renderer)
+      taaIndex=1-taaIndex
+      taaLastEra=eraId
+      radiance=histDst
+    }else{
+      taaLastEra=-1
+    }
     sceneHDR.value=radiance.texture
     let src=radiance
     for(const rt of blur) {
@@ -455,9 +631,16 @@ export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, curr
   }
 
   return {
+    get aa(){return aaMode},
+    setAA(mode:AAMode){
+      if(aaMode===mode)return
+      aaMode=mode
+      syncAATargets()
+    },
     resize(w:number,h:number) {
       const scale=Math.min(1.6,window.devicePixelRatio,Math.sqrt(3500000/(w*h)))
       const width=Math.ceil(w*scale), height=Math.ceil(h*scale)
+      curW=width; curH=height
       renderer.setSize(width,height,false)
       px.value.set(1/width,1/height)
       res.value.set(width,height)
@@ -466,7 +649,8 @@ export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, curr
       aoRes.value.set(aoW,aoH)
       aoMaxCoord.value.set(aoW-1,aoH-1)
       aoRT.setSize(aoW,aoH)
-      for(const rt of [frame,linearZ,present,ruins,flooded])rt.setSize(width,height)
+      for(const rt of [linearZ,present,ruins,flooded])rt.setSize(width,height)
+      syncAATargets()
       reflected.track.setSize(Math.ceil(width*.75),Math.ceil(height*.75))
       reflected.puddle.setSize(Math.ceil(width*.54),Math.ceil(height*.54))
       const raysW=Math.ceil(width/4), raysH=Math.ceil(height/4)
@@ -476,7 +660,7 @@ export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, curr
       blur.forEach((rt,i)=>rt.setSize(Math.max(1,width>>(i+1)),Math.max(1,height>>(i+1))))
     },
     async prepare(progress:(step:number)=>void){
-      renderer.setRenderTarget(frame)
+      renderer.setRenderTarget(aaMode==='traa'?frame1x:frameMSAA)
       const canvases=uploadCanvases(renderer,current.scene)
       await renderer.compileAsync(current.scene,camera)
       await renderer.compileAsync(future.scene,camera)

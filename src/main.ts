@@ -22,8 +22,10 @@ import { transit } from './transit'
 import { suspendedDebris } from './lift'
 import { yieldPage } from './startup'
 
-const startInFuture=new URLSearchParams(location.search).get('year')==='2126'
-const ui=stationUI(startInFuture)
+const params=new URLSearchParams(location.search)
+const startInFuture=params.get('year')==='2126'
+const initialAA=params.get('aa')==='traa'?'traa':'msaa'
+const ui=stationUI(startInFuture,initialAA)
 
 async function boot() {
   const canvas=document.querySelector('canvas')!
@@ -101,7 +103,8 @@ async function boot() {
   const lift=suspendedDebris(scene)
   ui.progress(88)
   await yieldPage()
-  const film=optics(renderer,camera,{scene,sun},{scene:later,sun:futureSun},weather)
+  const film=optics(renderer,camera,{scene,sun},{scene:later,sun:futureSun},weather,initialAA)
+  ui.bindAA(mode=>film.setAA(mode))
   const walk=walker(canvas,camera,ui)
   if(startInFuture){
     transit.travel()

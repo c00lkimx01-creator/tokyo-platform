@@ -1,9 +1,11 @@
 import { waterSSR } from './waterline'
 
+export type AAMode='msaa'|'traa'
+
 const messages={
   ja:{
-    controls:{reflectionTitle:'水面反射',planar:'平面反射'},
-    canvas:'高円寺駅のホーム。クリックして開始。マウスで見回す。WASD で移動、Shift で早歩き、C でかがむ、T で時代を切り替え、R で最初から、M で消音、H で操作表示、Esc でマウスを解放。2126年は F で水面反射を切り替え。',
+    controls:{reflectionTitle:'水面反射',planar:'平面反射',aaTitle:'アンチエイリアス'},
+    canvas:'高円寺駅のホーム。クリックして開始。マウスで見回す。WASD で移動、Shift で早歩き、C でかがむ、T で時代を切り替え、R で最初から、M で消音、H で操作表示、G でアンチエイリアスを切り替え、Esc でマウスを解放。2126年は F で水面反射を切り替え。',
     nowTitle:'高円寺　17時24分 ｜ Kōenji, Tokyo',futureTitle:'高円寺　2126年の夏 ｜ Kōenji, Tokyo',
     now:'現代',future:'100年後',station:'高円寺',forward:'100年後へ',back:'現代に戻る',
     webgpu:'WebGPU を起動できません。WebGPU 対応ブラウザとハードウェア アクセラレーションを有効にしてください。',
@@ -13,8 +15,8 @@ const messages={
     load:'駅のデータを読み込めませんでした。ページを再読み込みしてください。'
   },
   en:{
-    controls:{reflectionTitle:'Water reflections',planar:'Planar'},
-    canvas:'Kōenji Station platform. Click to start. Look around with the mouse. Use WASD to move, Shift to walk faster, C to crouch, T to switch years, R to restart, M to mute, H to show controls, and Esc to release the mouse. In 2126, press F to switch water reflections.',
+    controls:{reflectionTitle:'Water reflections',planar:'Planar',aaTitle:'Anti-aliasing'},
+    canvas:'Kōenji Station platform. Click to start. Look around with the mouse. Use WASD to move, Shift to walk faster, C to crouch, T to switch years, R to restart, M to mute, H to show controls, G to switch anti-aliasing, and Esc to release the mouse. In 2126, press F to switch water reflections.',
     nowTitle:'Kōenji Station at 17:24 | Tokyo',futureTitle:'Kōenji Station in Summer 2126 | Tokyo',
     now:'Present day',future:'100 years later',station:'Kōenji',forward:'Travel to 2126',back:'Back to 2026',
     webgpu:'WebGPU could not start. Use a WebGPU-capable browser with hardware acceleration enabled.',
@@ -31,7 +33,10 @@ export class StartupError extends Error {
   }
 }
 
-export function stationUI(startInFuture:boolean){
+export function stationUI(startInFuture:boolean, initialAA:AAMode='msaa'){
+  const antialias=document.getElementById('antialias')!
+  const msaaBtn=document.getElementById('msaa')!
+  const traaBtn=document.getElementById('traa')!
   const reflections=document.getElementById('reflections')!
   const ssr=document.getElementById('ssr')!
   const planar=document.getElementById('planar')!
@@ -45,10 +50,22 @@ export function stationUI(startInFuture:boolean){
   let text=messages.en
   let age=startInFuture?1:0, future=startInFuture, finish=0
   let failure:StartupError | 'load' | undefined
-  let peekTimer=0
+  let peekTimer=0, aaPeekTimer=0
+  let aaMode:AAMode=initialAA
+  let onAAChange:((mode:AAMode)=>void)|undefined
   const travelKey='koenji.travelUsed'
   let travelUsed=false
   try { travelUsed=localStorage.getItem(travelKey)==='1' } catch { /* Storage may be blocked. */ }
+
+  function setAA(mode:AAMode){
+    aaMode=mode
+    msaaBtn.setAttribute('aria-pressed',String(mode==='msaa'))
+    traaBtn.setAttribute('aria-pressed',String(mode==='traa'))
+    onAAChange?.(mode)
+  }
+  msaaBtn.onclick=()=>setAA('msaa')
+  traaBtn.onclick=()=>setAA('traa')
+  setAA(aaMode)
 
   function setSSR(enabled:boolean){
     waterSSR.value=enabled
@@ -91,6 +108,18 @@ export function stationUI(startInFuture:boolean){
       travelUsed=true
       returnHint.classList.remove('show')
       try { localStorage.setItem(travelKey,'1') } catch { /* Remember for this page only. */ }
+    },
+    bindAA(handler:(mode:AAMode)=>void){
+      onAAChange=handler
+      handler(aaMode)
+    },
+    toggleAA(){
+      setAA(aaMode==='msaa'?'traa':'msaa')
+      if(!document.body.classList.contains('help')){
+        antialias.classList.add('peek')
+        clearTimeout(aaPeekTimer)
+        aaPeekTimer=window.setTimeout(()=>antialias.classList.remove('peek'),1600)
+      }
     },
     toggleReflections(){
       if(reflections.hidden)return
