@@ -54,6 +54,7 @@ export function stationUI(startInFuture:boolean){
   const line=loading.querySelector<HTMLElement>('.line')!
   let text=messages.en
   let age=startInFuture?1:0, future=startInFuture, finish=0
+  let crossed=startInFuture
   let failure:StartupError | 'load' | undefined
   let peekTimer=0
   let onPerfToggle:(()=>boolean)|undefined
@@ -72,6 +73,8 @@ export function stationUI(startInFuture:boolean){
 
   function updateTime(){
     reflections.hidden=age===0
+    if(age===1)crossed=true
+    mobileCross.hidden=!crossed
     year.textContent=String(2026+Math.round(age*100))
     era.textContent=age===1?text.future:age===0?text.now:text.station
     const dest=future?text.back:text.forward
@@ -103,6 +106,10 @@ export function stationUI(startInFuture:boolean){
       cross.disabled=false
       touchUI.setAttribute('aria-hidden',String(!isMobile))
       document.body.classList.add('ready')
+    },
+    resetCrossing(){
+      crossed=false
+      mobileCross.hidden=true
     },
     acknowledgeTravel(){
       if(travelUsed)return
