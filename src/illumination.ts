@@ -2,12 +2,30 @@ import * as T from 'three'
 import { CubeRenderTarget, NodeMaterial, PMREMGenerator, type WebGPURenderer } from 'three/webgpu'
 import {
   Fn, cameraProjectionMatrix, cameraViewMatrix, distance, exp, float, mat3, max,
-  min, mix, normalize, positionGeometry, smoothstep, uniform, varying, vec3, vec4
+  min, mix, normalize, positionGeometry, shadow as createShadowNode, smoothstep, uniform, varying, vec3, vec4
 } from 'three/tsl'
 import { solarPower, skyRadianceTSL, sunDir, summerSun, summerPower } from './daylight'
 import { createEclipseSky, turbulence } from './singularity'
 import { transit } from './transit'
 import { gpuReady, uploadCanvases } from './startup'
+
+// Directional shadows here are opaque depth-only (PCFShadowMap, no transmitted color),
+// so omit the unused 8192x4096 RGBA8 color attachment (128 MiB per scene).
+function depthOnlyShadowNode(light:T.DirectionalLight, lightShadow:T.DirectionalLightShadow) {
+  const node=createShadowNode(light,lightShadow) as unknown as {
+    setupRenderTarget:(s:T.LightShadow,b:any)=>{shadowMap:T.RenderTarget,depthTexture:T.DepthTexture}
+  }
+  node.setupRenderTarget=(s,builder)=>{
+    const depthTexture=new T.DepthTexture(s.mapSize.width,s.mapSize.height)
+    depthTexture.name='ShadowDepthTexture'
+    depthTexture.compareFunction=builder.renderer.reversedDepthBuffer
+      ? T.GreaterEqualCompare : T.LessEqualCompare
+    const shadowMap=builder.createRenderTarget(s.mapSize.width,s.mapSize.height,{count:0})
+    shadowMap.depthTexture=depthTexture
+    return {shadowMap,depthTexture}
+  }
+  return node
+}
 
 function skyDome(panorama:T.Texture,future:boolean) {
   const sunVec=future?summerSun:sunDir
@@ -100,6 +118,7 @@ export async function illuminate(scene:T.Scene, renderer:WebGPURenderer, panoram
   shadow.radius=1.58
   shadow.autoUpdate=false
   shadow.needsUpdate=true
+  ;(shadow as unknown as {shadowNode?:unknown}).shadowNode=depthOnlyShadowNode(sun,shadow)
   renderer.shadowMap.enabled=true
   renderer.shadowMap.type=T.PCFShadowMap
   scene.add(sun,sun.target,skyDome(panorama,future))
