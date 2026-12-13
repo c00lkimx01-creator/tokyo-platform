@@ -14,8 +14,8 @@ import { StationNodeMaterial } from './materials'
 // see the platform retaining wall and the old train's undercarriage.
 export function reflectionView(bank:T.DataTexture, _useRG11B10:boolean){
   let bounds:ReturnType<typeof reflectionBounds>|undefined
-  type ClipItem={mesh:T.Mesh,base:StationNodeMaterial,clipped:StationNodeMaterial,minY:number}
-  let clipCache:{scene:T.Scene,items:ClipItem[],underwater:T.Object3D[]}|undefined
+  type ReflItem={mesh:T.Mesh,base:StationNodeMaterial,refl:StationNodeMaterial,clipped:StationNodeMaterial|null,minY:number}
+  let clipCache:{scene:T.Scene,items:ReflItem[],underwater:T.Object3D[]}|undefined
   const mirror=new T.PerspectiveCamera()
   const opts={format:T.RGBAFormat,type:T.HalfFloatType}
   const track=new T.RenderTarget(1,1,opts)
@@ -29,7 +29,7 @@ export function reflectionView(bank:T.DataTexture, _useRG11B10:boolean){
       if(waterSSR.value) return
       const visible=bounds??=reflectionBounds(bank)
       if(!clipCache || clipCache.scene!==scene){
-        const items:ClipItem[]=[]
+        const items:ReflItem[]=[]
         const underwater:T.Object3D[]=[]
         scene.traverse(o=>{
           if(o.userData.underwater)underwater.push(o)
@@ -37,10 +37,10 @@ export function reflectionView(bank:T.DataTexture, _useRG11B10:boolean){
             const box=o.geometry.boundingBox
             const swayPad=o.material.userData.organic?.07:0
             const minY=(o instanceof T.InstancedMesh || !box)?-Infinity:box.min.y-swayPad
+            const refl=o.material.getReflection(false)
             // Only meshes that can dip below puddleLevel ever need floor clipping.
-            if(minY<puddleLevel){
-              items.push({mesh:o,base:o.material,clipped:o.material.getClipped(),minY})
-            }
+            const clipped=minY<puddleLevel?o.material.getReflection(true):null
+            items.push({mesh:o,base:o.material,refl,clipped,minY})
           }
         })
         clipCache={scene,items,underwater}
@@ -59,7 +59,7 @@ export function reflectionView(bank:T.DataTexture, _useRG11B10:boolean){
         if(!visible(mirror,target,level,time))return
         reflectionFloor.value=level
         for(const item of clipCache!.items){
-          item.mesh.material=item.minY<level?item.clipped:item.base
+          item.mesh.material=(item.clipped && item.minY<level)?item.clipped:item.refl
         }
         renderer.setRenderTarget(target)
         renderer.render(scene,mirror)

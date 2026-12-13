@@ -149,9 +149,10 @@ export async function sectionStation(root:T.Group) {
     }
     frustum.setFromProjectionMatrix(clip,T.WebGPUCoordinateSystem,camera.reversedDepth)
     const scale=camera.projectionMatrix.elements[5]*Math.max(1,(target?.height??1080)/1080)
+    const showStuds=reflectionFloor.value<-500
     for(const tile of paving){
       const box=tile.boundingBox!
-      tile.visible=intersects(box)
+      tile.visible=showStuds && intersects(box)
       if(!tile.visible)continue
       const size=scale/box.distanceToPoint(camera.position)
       tile.geometry=caps[size>.23?0:size>.077?1:2]

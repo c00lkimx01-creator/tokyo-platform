@@ -111,6 +111,7 @@ type StationMaterialOptions={
   sourceMap:T.Texture|null
   hasEmissive:boolean
   clipFloor?:boolean
+  reflection?:boolean
 }
 
 class StationLightingModel extends PhysicalLightingModel {
@@ -125,10 +126,14 @@ class StationLightingModel extends PhysicalLightingModel {
   }
 
   start(builder:any){
-    const {finish,sourceMap}=this.opts
-    const sampled=this.sampledMap??(sourceMap?texture(sourceMap,uv()):null)
-    const thickness=leafThicknessTSL(finish,sampled)
-    this.leafOpt=thickness?leafOpticalTSL(diffuseColor.rgb,thickness):null
+    const {finish,sourceMap,reflection}=this.opts
+    if(reflection){
+      this.leafOpt=null
+    }else{
+      const sampled=this.sampledMap??(sourceMap?texture(sourceMap,uv()):null)
+      const thickness=leafThicknessTSL(finish,sampled)
+      this.leafOpt=thickness?leafOpticalTSL(diffuseColor.rgb,thickness):null
+    }
     super.start(builder)
   }
 
@@ -202,7 +207,8 @@ export class StationNodeMaterial extends MeshStandardNodeMaterial {
   private source:T.MeshStandardMaterial
   private opts:StationMaterialOptions
   private cacheKey:string
-  private clipped:StationNodeMaterial|null=null
+  private refl:StationNodeMaterial|null=null
+  private reflClipped:StationNodeMaterial|null=null
   private sampledMap:any=null
   private pavingSlope:any=null
   private agedRelief:any=null
@@ -213,7 +219,7 @@ export class StationNodeMaterial extends MeshStandardNodeMaterial {
     this.opts=opts
     this.cacheKey=[
       opts.moving,!!opts.weather,opts.organic,!!source.userData.sway,!!source.userData.swim,
-      opts.aged,opts.finish,opts.packedRoughness,opts.packedAO,opts.hasEmissive,!!source.userData.atlasEmissive,!!source.userData.paintEmissive,!!opts.clipFloor
+      opts.aged,opts.finish,opts.packedRoughness,opts.packedAO,opts.hasEmissive,!!source.userData.atlasEmissive,!!source.userData.paintEmissive,!!opts.clipFloor,!!opts.reflection
     ].join('-')
     this.color.copy(source.color)
     this.roughness=source.roughness
@@ -263,8 +269,9 @@ export class StationNodeMaterial extends MeshStandardNodeMaterial {
     }
   }
 
-  getClipped(){
-    return this.clipped??=new StationNodeMaterial(this.source,{...this.opts,clipFloor:true})
+  getReflection(clipFloor:boolean){
+    if(clipFloor) return this.reflClipped??=new StationNodeMaterial(this.source,{...this.opts,clipFloor:true,reflection:true})
+    return this.refl??=new StationNodeMaterial(this.source,{...this.opts,clipFloor:false,reflection:true})
   }
 
   customProgramCacheKey(){
@@ -280,6 +287,7 @@ export class StationNodeMaterial extends MeshStandardNodeMaterial {
   }
 
   setupEnvironment(builder:any){
+    if(this.opts.reflection && (this.opts.finish==='groundcover' || this.opts.finish==='crown')) return null
     return builder.scene?.environment ? new RadianceOnlyEnvironmentNode() : null
   }
 
@@ -385,7 +393,7 @@ export class StationNodeMaterial extends MeshStandardNodeMaterial {
       const viewRot:any=mat3(cameraViewMatrix)
       n=normalize(n.add(viewRot.mul(this.pavingSlope).mul(.184)))
     }
-    if(this.agedRelief){
+    if(this.agedRelief && !this.opts.reflection){
       n=applyReliefNormalTSL(n,this.agedRelief)
     }
     return n

@@ -40,7 +40,16 @@ export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, curr
     depthBuffer:false,samples:0,format:T.RedFormat,type:T.FloatType,
     minFilter:T.NearestFilter,magFilter:T.NearestFilter
   })
-  const rays=makeTarget(useRG11B10)
+  // Half-resolution AO target storing [ao, linearZ] for depth-aware bilateral upsampling.
+  const aoRT=new T.RenderTarget(1,1,{
+    depthBuffer:false,samples:0,format:T.RGFormat,type:T.HalfFloatType,
+    minFilter:T.NearestFilter,magFilter:T.NearestFilter
+  })
+  // Quarter-resolution volumetric shafts target storing [shaftRGB, linearZ] for bilateral upsampling.
+  const rays=new T.RenderTarget(1,1,{
+    depthBuffer:false,samples:0,format:T.RGBAFormat,type:T.HalfFloatType,
+    minFilter:T.NearestFilter,magFilter:T.NearestFilter
+  })
   const blur=Array.from({length:5},()=>makeTarget(useRG11B10))
   const flooded=makeTarget(useRG11B10,false,true)
   const present=makeTarget(useRG11B10,false,true)
@@ -49,6 +58,10 @@ export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, curr
   const px=uniform(new T.Vector2())
   const res=uniform(new T.Vector2(1,1))
   const maxCoord=uniform(new T.Vector2(0,0))
+  const aoRes=uniform(new T.Vector2(1,1))
+  const aoMaxCoord=uniform(new T.Vector2(0,0))
+  const raysRes=uniform(new T.Vector2(1,1))
+  const raysMaxCoord=uniform(new T.Vector2(0,0))
   const projScale=uniform(new T.Vector2(1,1))
   const unproject=uniform(camera.projectionMatrixInverse)
   const cameraWorld=uniform(camera.matrixWorld)
@@ -130,11 +143,35 @@ export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, curr
     return out
   })
 
+  const sampleBilateralAO=Fn(([u,pz]:[any,any])=>{
+    const f=vec2(u.x,u.y.oneMinus()).mul(aoRes).sub(.5)
+    const base=floor(f)
+    const frac=clamp(f.sub(base),vec2(0),vec2(1))
+    const invDepth=float(1).div(max(pz,.15))
+    const sumAO=float(0).toVar()
+    const sumW=float(0).toVar()
+    const accum=(ox:number,oy:number,sw:any)=>{
+      const ic=ivec2(clamp(base.add(vec2(ox,oy)),vec2(0),aoMaxCoord))
+      const s=textureLoad(aoRT.texture,ic)
+      const dz=abs(s.g.sub(pz)).mul(invDepth)
+      const w=sw.div(float(.002).add(dz.mul(dz).mul(180)))
+      sumAO.addAssign(s.r.mul(w))
+      sumW.addAssign(w)
+    }
+    const fx=frac.x, fy=frac.y, ifx=fx.oneMinus(), ify=fy.oneMinus()
+    accum(0,0,ifx.mul(ify))
+    accum(1,0,fx.mul(ify))
+    accum(0,1,ifx.mul(fy))
+    accum(1,1,fx.mul(fy))
+    return sumAO.div(sumW)
+  })
+
   const contact=Fn(([pixel,u,p]:[any,any,any])=>{
     const luma=dot(pixel,vec3(.33))
     const out=pixel.toVar()
-    If(luma.lessThan(1),()=>{
-      const ao=ambientOcclusion(u,p)
+    const pz=p.z.negate()
+    If(luma.lessThan(1).and(pz.lessThanEqual(40)),()=>{
+      const ao=sampleBilateralAO(u,pz)
       out.assign(pixel.mul(mix(ao,1,smoothstep(.35,1,luma))))
     })
     return out
@@ -157,6 +194,14 @@ export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, curr
     return vec4(h.z.negate().div(h.w),0,0,1)
   })())
 
+  // Half-resolution 18-tap horizon AO pass storing [ao, linearZ].
+  const aoPass=quad(Fn(()=>{
+    const u=stNode()
+    const p=point(u)
+    const ao=ambientOcclusion(u,p)
+    return vec4(ao,p.z.negate(),0,1)
+  })())
+
   // Volumetric shafts pass
   const volume=quad(Fn(()=>{
     const p=point(stNode())
@@ -173,7 +218,7 @@ export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, curr
     })
     const phase=float(1).div(float(.056).add(max(0,float(1).sub(dot(viewLocal,sunDirViewU)))))
     const fog=lit.div(32).mul(d).mul(float(.00052).add(phase.mul(.0004)))
-    return vec4(mix(vec3(1,.557,.187),vec3(.94,.98,.89),abandoned).mul(fog),1)
+    return vec4(mix(vec3(1,.557,.187),vec3(.94,.98,.89),abandoned).mul(fog),p.z.negate())
   })())
 
   // Bloom downsample passes (separate first-stage threshold to avoid per-tap branch on levels 1..4)
@@ -203,7 +248,29 @@ export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, curr
 
   const sceneHDR=texture(frame.texture)
   const blurTex=blur.map(rt=>texture(rt.texture))
-  const beamsTex=texture(rays.texture)
+
+  const sampleBilateralVolume=Fn(([u,pz]:[any,any])=>{
+    const f=vec2(u.x,u.y.oneMinus()).mul(raysRes).sub(.5)
+    const base=floor(f)
+    const frac=clamp(f.sub(base),vec2(0),vec2(1))
+    const invDepth=float(1).div(max(pz,.5))
+    const sumRGB=vec3(0).toVar()
+    const sumW=float(0).toVar()
+    const accum=(ox:number,oy:number,sw:any)=>{
+      const ic=ivec2(clamp(base.add(vec2(ox,oy)),vec2(0),raysMaxCoord))
+      const s=textureLoad(rays.texture,ic)
+      const dz=abs(s.a.sub(pz)).mul(invDepth)
+      const w=sw.div(float(.004).add(dz.mul(dz).mul(120)))
+      sumRGB.addAssign(s.rgb.mul(w))
+      sumW.addAssign(w)
+    }
+    const fx=frac.x, fy=frac.y, ifx=fx.oneMinus(), ify=fy.oneMinus()
+    accum(0,0,ifx.mul(ify))
+    accum(1,0,fx.mul(ify))
+    accum(0,1,ifx.mul(fy))
+    accum(1,1,fx.mul(fy))
+    return sumRGB.div(sumW)
+  })
 
   // Camera film pass
   const expose=Fn(([u,pos,center]:[any,any,any])=>{
@@ -303,7 +370,7 @@ export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, curr
       .add(blurTex[2].sample(uvRT).level(lod0).rgb.mul(.22))
       .add(blurTex[3].sample(uvRT).level(lod0).rgb.mul(.3))
       .add(blurTex[4].sample(uvRT).level(lod0).rgb.mul(.35))
-    const beam=beamsTex.sample(uvRT).level(lod0).rgb
+    const beam=sampleBilateralVolume(u,p.z.negate())
     const voidMask=float(0).toVar()
     If(night.greaterThan(0),()=>{
       const view=normalize(vec3(mat3(cameraWorld).mul(p)))
@@ -364,6 +431,8 @@ export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, curr
     renderer.render(world.scene,camera)
     renderer.setRenderTarget(linearZ)
     resolveZ.render(renderer)
+    renderer.setRenderTarget(aoRT)
+    aoPass.render(renderer)
     if(after){
       reflected.draw(renderer,world.scene,camera,timeU.value)
       renderer.setRenderTarget(flooded)
@@ -393,10 +462,17 @@ export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, curr
       px.value.set(1/width,1/height)
       res.value.set(width,height)
       maxCoord.value.set(width-1,height-1)
+      const aoW=Math.ceil(width/2), aoH=Math.ceil(height/2)
+      aoRes.value.set(aoW,aoH)
+      aoMaxCoord.value.set(aoW-1,aoH-1)
+      aoRT.setSize(aoW,aoH)
       for(const rt of [frame,linearZ,present,ruins,flooded])rt.setSize(width,height)
       reflected.track.setSize(Math.ceil(width*.75),Math.ceil(height*.75))
       reflected.puddle.setSize(Math.ceil(width*.54),Math.ceil(height*.54))
-      rays.setSize(Math.ceil(width/2),Math.ceil(height/2))
+      const raysW=Math.ceil(width/4), raysH=Math.ceil(height/4)
+      raysRes.value.set(raysW,raysH)
+      raysMaxCoord.value.set(raysW-1,raysH-1)
+      rays.setSize(raysW,raysH)
       blur.forEach((rt,i)=>rt.setSize(Math.max(1,width>>(i+1)),Math.max(1,height>>(i+1))))
     },
     async prepare(progress:(step:number)=>void){
