@@ -1,5 +1,5 @@
 import * as T from 'three'
-import { abs as tslAbs, float, select, texture, uniform, vec2 } from 'three/tsl'
+import { abs as tslAbs, float, renderGroup, select, texture, uniform, vec2 } from 'three/tsl'
 import { yieldPage } from './startup'
 
 // The platform datum is the top of the paving. Surface runoff is separated
@@ -7,7 +7,7 @@ import { yieldPage } from './startup'
 export const trackLevel=-.5
 export const puddleLevel=.008
 export const waterExtinction=new T.Vector3(.66,.28,.19)
-export const reflectionFloor=uniform(-1000)
+export const reflectionFloor=uniform(-1000).setGroup(renderGroup)
 export const waterSSR=uniform(true)
 const width=384,length=4096
 const {sin,cos,abs,max,min}=Math

@@ -1,10 +1,10 @@
 import * as T from 'three'
 import { NodeMaterial, QuadMesh, type WebGPURenderer } from 'three/webgpu'
 import {
-  Fn, If, Loop, abs, atan, clamp, cos, cross, dot, exp, float, fract, length,
-  mat2, mat3, max, min, mix, normalize, pow, round, sRGBTransferOETF,
-  screenCoordinate, select, sin, smoothstep, step, texture, uniform, uv, vec2,
-  vec3, vec4, viewportSize
+  Fn, If, Loop, abs, atan, clamp, cos, cross, dot, exp, float, floor, fract, inverseSqrt, ivec2,
+  length, mat2, mat3, max, min, mix, normalize, pow, round, sRGBTransferOETF,
+  screenCoordinate, select, sin, smoothstep, step, texture, textureLoad, uniform,
+  uv, vec2, vec3, vec4, viewportSize
 } from 'three/tsl'
 import { sunDir, summerSun, nose, trainLength } from './daylight'
 import { transit, reveal, collapse } from './transit'
@@ -33,6 +33,13 @@ export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, curr
   const frame=makeTarget(useRG11B10,true,true)
   // Floating-point depth keeps centimetre-scale detail on the far skyline.
   frame.depthTexture=new T.DepthTexture(1,1,T.FloatType)
+  // Resolve 4x MSAA depth once into a 1x R32F linear view-depth buffer (-p.z)
+  // so AO, SSR, shafts and motion blur get 4x better cache density and skip
+  // per-tap 4x4 matrix unprojection.
+  const linearZ=new T.RenderTarget(1,1,{
+    depthBuffer:false,samples:0,format:T.RedFormat,type:T.FloatType,
+    minFilter:T.NearestFilter,magFilter:T.NearestFilter
+  })
   const rays=makeTarget(useRG11B10)
   const blur=Array.from({length:5},()=>makeTarget(useRG11B10))
   const flooded=makeTarget(useRG11B10,false,true)
@@ -40,6 +47,8 @@ export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, curr
   const ruins=makeTarget(useRG11B10,false,true)
 
   const px=uniform(new T.Vector2())
+  const res=uniform(new T.Vector2(1,1))
+  const maxCoord=uniform(new T.Vector2(0,0))
   const projScale=uniform(new T.Vector2(1,1))
   const unproject=uniform(camera.projectionMatrixInverse)
   const cameraWorld=uniform(camera.matrixWorld)
@@ -51,7 +60,12 @@ export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, curr
 
   const downTexel=uniform(new T.Vector2())
   const downFrame=texture(frame.texture)
-  const downFirst=uniform(1)
+
+  const sunStartU=uniform(new T.Vector3())
+  const viewToSunU=uniform(new T.Matrix3())
+  const sunDirViewU=uniform(new T.Vector3())
+  const sunMat3=new T.Matrix3(), camMat3=new T.Matrix3(), currentVP=new T.Matrix4()
+  const hasMotionU=uniform(1)
 
   const previous=new T.Matrix4(), screenSun=new T.Vector3()
   const timeU=uniform(0)
@@ -68,34 +82,47 @@ export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, curr
   const fragCoord=()=>vec2(screenCoordinate.x,viewportSize.y.sub(screenCoordinate.y))
   const noise=(p:any)=>fract(fract(dot(p,vec2(.06711056,.00583715))).mul(52.9829189))
 
+  const readLinearZ=(u:any)=>{
+    const c=clamp(floor(vec2(u.x,u.y.oneMinus()).mul(res)),vec2(0),maxCoord)
+    return textureLoad(linearZ.texture,ivec2(c)).r
+  }
+
   const point=Fn(([u]:[any])=>{
-    const z=texture(frame.depthTexture!,rtUV(u)).r
-    const h=unproject.mul(vec4(u.mul(2).sub(1),z,1))
-    return h.xyz.div(h.w)
+    const d=readLinearZ(u)
+    return vec3(u.mul(2).sub(1).mul(projScale).mul(d),d.negate())
   })
 
   const ambientOcclusion=Fn(([u,p]:[any,any])=>{
     const out=float(1).toVar()
-    If(p.z.negate().lessThanEqual(40),()=>{
-      const a=point(u.add(vec2(px.x,0))).sub(p)
-      const b=p.sub(point(u.sub(vec2(px.x,0))))
-      const c=point(u.add(vec2(0,px.y))).sub(p)
-      const d=p.sub(point(u.sub(vec2(0,px.y))))
+    const pz=p.z.negate()
+    If(pz.lessThanEqual(40),()=>{
+      const c0=floor(vec2(u.x,u.y.oneMinus()).mul(res))
+      const baseProj=u.mul(2).sub(1).mul(projScale)
+      const projStep=px.mul(2).mul(projScale)
+      const tapDelta=(off:any)=>{
+        const cc=clamp(c0.add(vec2(off.x,off.y.negate())),vec2(0),maxCoord)
+        const z=textureLoad(linearZ.texture,ivec2(cc)).r
+        return vec3(baseProj.add(off.mul(projStep)).mul(z).sub(p.xy),pz.sub(z))
+      }
+      const a=tapDelta(vec2(1,0))
+      const b=tapDelta(vec2(-1,0)).negate()
+      const c=tapDelta(vec2(0,1))
+      const d=tapDelta(vec2(0,-1)).negate()
       const dx=select(abs(a.z).lessThan(abs(b.z)),a,b)
       const dy=select(abs(c.z).lessThan(abs(d.z)),c,d)
       const normal=normalize(cross(dx,dy))
       const angle=noise(fragCoord()).mul(6.283)
       const dir=vec2(cos(angle),sin(angle)).toVar()
       const occ=float(0).toVar()
-      const r=min(128,float(.38).div(p.z.negate().mul(px.y)))
+      const rScaled=min(128,float(.38).div(pz.mul(px.y))).mul(1/324)
       const turn=mat2(-.73737,.67549,-.67549,-.73737)
       Loop(18,({i})=>{
-        const t=float(i).add(.5).div(18)
-        const tap=u.add(round(dir.mul(float(1.5).add(r.mul(t).mul(t)))).mul(px))
-        const v=point(tap).sub(p)
-        const dist=length(v)
-        const horizon=max(0,dot(normal,v).div(max(dist,.0001)).sub(.075))
-        occ.addAssign(horizon.mul(max(0,float(1).sub(dist.mul(dist).mul(3)))))
+        const t=float(i).add(.5)
+        const off=round(dir.mul(float(1.5).add(rScaled.mul(t).mul(t))))
+        const v=tapDelta(off)
+        const dist2=dot(v,v)
+        const horizon=max(0,dot(normal,v).mul(inverseSqrt(max(dist2,1e-8))).sub(.075))
+        occ.addAssign(horizon.mul(max(0,float(1).sub(dist2.mul(3)))))
         dir.assign(turn.mul(dir))
       })
       out.assign(clamp(float(1).sub(occ.mul(.128)),.34,1))
@@ -123,32 +150,38 @@ export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, curr
   }
 
   const lod0=float(0)
+  // Linearise 4x MSAA depth once into a 1x R32F texture (-viewZ).
+  const resolveZ=quad(Fn(()=>{
+    const z=texture(frame.depthTexture!,uv()).r
+    const h=unproject.mul(vec4(0,0,z,1))
+    return vec4(h.z.negate().div(h.w),0,0,1)
+  })())
+
   // Volumetric shafts pass
   const volume=quad(Fn(()=>{
-    const st=stNode()
-    const ray:any=vec3(mat3(cameraWorld).mul(point(st)))
-    const d=min(39,length(ray))
-    const view=normalize(ray)
-    const start=worldToSun.mul(cameraWorld.mul(vec4(0,0,0,1))).xyz
-    const stepSun:any=vec3(mat3(worldToSun).mul(view)).mul(d.div(32))
-    const u=start.add(stepSun.mul(noise(fragCoord()))).toVar()
+    const p=point(stNode())
+    const len=length(p)
+    const d=min(39,len)
+    const viewLocal=p.div(max(len,.0001))
+    const stepSun:any=vec3(viewToSunU.mul(viewLocal)).mul(d.div(32))
+    const u=sunStartU.add(stepSun.mul(noise(fragCoord()))).toVar()
     const lit=float(0).toVar()
     Loop(32,()=>{
-      const cmp:any=shadowTex.sample(vec2(u.x,u.y.oneMinus())).compare(u.z)
+      const cmp:any=shadowTex.sample(u.xy).compare(u.z)
       lit.addAssign(cmp)
       u.addAssign(stepSun)
     })
-    const phase=float(1).div(float(.056).add(max(0,float(1).sub(dot(view,sunDirU)))))
+    const phase=float(1).div(float(.056).add(max(0,float(1).sub(dot(viewLocal,sunDirViewU)))))
     const fog=lit.div(32).mul(d).mul(float(.00052).add(phase.mul(.0004)))
     return vec4(mix(vec3(1,.557,.187),vec3(.94,.98,.89),abandoned).mul(fog),1)
   })())
 
-  // Bloom downsample pass
-  const blurQuad=quad(Fn(()=>{
-    const st=stNode()
+  // Bloom downsample passes (separate first-stage threshold to avoid per-tap branch on levels 1..4)
+  const makeBlur=(threshold:boolean)=>quad(Fn(()=>{
+    const baseUV=uv()
     const tap=(offset:any)=>{
-      const raw=downFrame.sample(rtUV(st.add(offset.mul(downTexel)))).level(lod0).rgb
-      return select(downFirst.greaterThan(0),max(min(raw,vec3(9)).sub(.69),vec3(0)),raw)
+      const raw=downFrame.sample(baseUV.add(offset.mul(downTexel))).level(lod0).rgb
+      return threshold?max(min(raw,vec3(9)).sub(.69),vec3(0)):raw
     }
     const total=tap(vec2(0)).mul(4).toVar()
     for(const [dx,dy] of [[1,-1],[1,1],[-1,-1],[-1,1]]){
@@ -156,11 +189,13 @@ export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, curr
     }
     return vec4(total.div(16),1)
   })())
+  const blurFirst=makeBlur(true)
+  const blurNext=makeBlur(false)
 
   const reflected=reflectionView(weather.bank,useRG11B10)
   const dryTex=texture(frame.texture)
   const water=quad(createShallowsTSL({
-    st:stNode(),point,contact,rtUV,cameraWorld,projScale,sunDir:sunDirU,shadowTex,worldToSun,
+    st:stNode(),point,readLinearZ,contact,rtUV,cameraWorld,projScale,sunDir:sunDirU,shadowTex,worldToSun,
     time:timeU,erosion:weather.erosion,bank:weather.bank,waves:weather.waves,steps:ripples,
     trackMirror:reflected.trackMirror,puddleMirror:reflected.puddleMirror,
     stationProbe:future.scene.environment!,dry:dryTex
@@ -189,9 +224,10 @@ export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, curr
       smear.mulAssign(min(1,float(11).div(extent)))
       const sum=vec3(0).toVar()
       const n=float(0).toVar()
+      const invPosZ=float(1).div(pos.z.negate())
       Loop(7,({i})=>{
         const q=u.add(smear.mul(float(i).sub(3).mul(.16667)))
-        const w=smoothstep(.01,.15,abs(point(q).z.div(pos.z).sub(1))).oneMinus()
+        const w=smoothstep(.01,.15,abs(readLinearZ(q).mul(invPosZ).sub(1))).oneMinus()
         sum.addAssign(sceneHDR.sample(rtUV(q)).level(lod0).rgb.mul(w))
         n.addAssign(w)
       })
@@ -206,8 +242,8 @@ export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, curr
       const amount=float(0).toVar()
       for(let i=0;i<5;i++){
         const tap=vec2(Math.cos(i*1.257)*.004,Math.sin(i*1.257)*.004)
-        const z=texture(frame.depthTexture!,rtUV(sunUV.xy.add(tap))).r
-        amount.addAssign(step(z,.000008).mul(.2))
+        const d=readLinearZ(sunUV.xy.add(tap))
+        amount.addAssign(step(392,d).mul(.2))
       }
       const r=u.sub(sunUV.xy).mul(vec2(px.y.div(px.x),1))
       const l=length(r)
@@ -252,15 +288,16 @@ export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, curr
       u.addAssign(radial.mul(shell).mul(.024).add(lens.mul(pulse).mul(.011)).sub(lens.mul(transitU.z).mul(.008)))
       ca.addAssign(radial.mul(shell).mul(.008).add(lens.mul(pulse).mul(.003)))
     })
+    const uvRT=rtUV(u)
+    const centerSample=sceneHDR.sample(uvRT).level(lod0)
     const pixel=vec3(
       sceneHDR.sample(rtUV(u.add(ca))).level(lod0).r,
-      sceneHDR.sample(rtUV(u)).level(lod0).g,
+      centerSample.g,
       sceneHDR.sample(rtUV(u.sub(ca))).level(lod0).b
     ).toVar()
     const p=point(u).toVar()
-    pixel.assign(expose(u,p,pixel))
+    If(hasMotionU.greaterThan(.5),()=>{pixel.assign(expose(u,p,pixel))})
     If(abandoned.lessThan(.5),()=>{pixel.assign(contact(pixel,u,p))})
-    const uvRT=rtUV(u)
     const flare=blurTex[0].sample(uvRT).level(lod0).rgb.mul(.25)
       .add(blurTex[1].sample(uvRT).level(lod0).rgb.mul(.23))
       .add(blurTex[2].sample(uvRT).level(lod0).rgb.mul(.22))
@@ -284,7 +321,7 @@ export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, curr
     tone.mulAssign(mix(vec3(1),mix(vec3(.78,.996,1.17),vec3(1.014,1.005,.978),smoothstep(.03,.55,luma)),abandoned))
     tone.addAssign(vec3(.0015,.006,.012).add(vec3(.006,.012,.013).mul(abandoned)).mul(smoothstep(0,.32,luma).oneMinus()))
     const linearOut=max(tone,vec3(0))
-    const depth=select(abandoned.greaterThan(.5),sceneHDR.sample(uvRT).level(lod0).a,max(1,p.z.negate()))
+    const depth=select(abandoned.greaterThan(.5),centerSample.a,max(1,p.z.negate()))
     const srgbOut:any=sRGBTransferOETF(linearOut)
     const encoded:any=select(toSRGB.greaterThan(.5),srgbOut,linearOut)
     const grain=noise(fragCoord().add(fract(timeU.mul(13)).mul(243))).sub(.5)
@@ -306,8 +343,27 @@ export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, curr
     exposureU.value=after?1.15:1.08
     toSRGB.value=output===null?1:0
     projScale.value.set(camera.projectionMatrixInverse.elements[0],camera.projectionMatrixInverse.elements[5])
+    // Precompute view-space sun projection and motion flag once on CPU.
+    screenSun.copy(sunDirU.value).transformDirection(camera.matrixWorldInverse)
+    sunDirViewU.value.copy(screenSun)
+    const depth=-screenSun.z
+    screenSun.applyMatrix4(camera.projectionMatrix).multiplyScalar(.5).addScalar(.5)
+    screenSun.z=depth
+    sunStartU.value.setFromMatrixPosition(camera.matrixWorld).applyMatrix4(worldToSun.value)
+    sunStartU.value.y=1-sunStartU.value.y
+    sunMat3.setFromMatrix4(worldToSun.value)
+    camMat3.setFromMatrix4(camera.matrixWorld)
+    viewToSunU.value.multiplyMatrices(sunMat3,camMat3)
+    const ve=viewToSunU.value.elements
+    ve[1]=-ve[1];ve[4]=-ve[4];ve[7]=-ve[7]
+    currentVP.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse)
+    let moved=false
+    for(let i=0;i<16;i++)if(currentVP.elements[i]!==previous.elements[i]){moved=true;break}
+    hasMotionU.value=moved||(!after&&transit.running&&transit.velocity.value!==0)?1:0
     renderer.setRenderTarget(frame)
     renderer.render(world.scene,camera)
+    renderer.setRenderTarget(linearZ)
+    resolveZ.render(renderer)
     if(after){
       reflected.draw(renderer,world.scene,camera,timeU.value)
       renderer.setRenderTarget(flooded)
@@ -321,15 +377,10 @@ export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, curr
     for(const rt of blur) {
       downTexel.value.set(1/src.width,1/src.height)
       downFrame.value=src.texture
-      downFirst.value=src===radiance?1:0
       renderer.setRenderTarget(rt)
-      blurQuad.render(renderer)
+      ;(src===radiance?blurFirst:blurNext).render(renderer)
       src=rt
     }
-    screenSun.copy(sunDirU.value).transformDirection(camera.matrixWorldInverse)
-    const depth=-screenSun.z
-    screenSun.applyMatrix4(camera.projectionMatrix).multiplyScalar(.5).addScalar(.5)
-    screenSun.z=depth
     renderer.setRenderTarget(output)
     film.render(renderer)
   }
@@ -340,7 +391,9 @@ export function optics(renderer:WebGPURenderer, camera:T.PerspectiveCamera, curr
       const width=Math.ceil(w*scale), height=Math.ceil(h*scale)
       renderer.setSize(width,height,false)
       px.value.set(1/width,1/height)
-      for(const rt of [frame,present,ruins,flooded])rt.setSize(width,height)
+      res.value.set(width,height)
+      maxCoord.value.set(width-1,height-1)
+      for(const rt of [frame,linearZ,present,ruins,flooded])rt.setSize(width,height)
       reflected.track.setSize(Math.ceil(width*.75),Math.ceil(height*.75))
       reflected.puddle.setSize(Math.ceil(width*.54),Math.ceil(height*.54))
       rays.setSize(Math.ceil(width/2),Math.ceil(height/2))

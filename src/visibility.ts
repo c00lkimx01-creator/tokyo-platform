@@ -112,7 +112,9 @@ export async function sectionStation(root:T.Group) {
       if(g.index.count>180000)await yieldPage()
     }else{
       g.computeBoundingBox()
-      streams.push({mesh:o,box:g.boundingBox!.expandByScalar(.07),spans:[]})
+      const box=g.boundingBox!.clone()
+      if((o.material as T.Material).userData.organic)box.expandByScalar(.07)
+      streams.push({mesh:o,box,spans:[]})
     }
   }
   root.updateMatrixWorld(true)
@@ -121,6 +123,7 @@ export async function sectionStation(root:T.Group) {
   for(const {mesh,box} of streams){
     const m=mesh.material as T.MeshStandardMaterial
     mesh.frustumCulled=false
+    ;(mesh as unknown as {static:boolean}).static=true
     // Put nearby occluders in the depth buffer before distant cutout trees
     // and the many layers of windows and equipment behind the platform.
     if(m.transparent)continue

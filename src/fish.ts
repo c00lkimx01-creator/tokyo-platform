@@ -59,6 +59,7 @@ export function shoals(root:T.Group){
   const m=new T.MeshStandardMaterial({side:T.DoubleSide,vertexColors:true,roughness:.35})
   m.userData={organic:true,swim:true}
   const school=new T.InstancedMesh(body(),m,fish.length)
+  school.userData.underwater=true
   school.instanceMatrix.setUsage(T.DynamicDrawUsage)
   school.receiveShadow=true
   school.frustumCulled=false

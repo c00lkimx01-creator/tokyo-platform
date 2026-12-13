@@ -8,11 +8,14 @@ import {
 import { createRippleTSL } from './ripples'
 import { reflectionBounds } from './reflectionBounds'
 import { trackLevel, puddleLevel, waterExtinction, reflectionFloor, waterSSR, waterMarginTSL } from './waterline'
+import { StationNodeMaterial } from './materials'
 
 // Each mirror has its own parallax and clipping height. The lower one can
 // see the platform retaining wall and the old train's undercarriage.
 export function reflectionView(bank:T.DataTexture, _useRG11B10:boolean){
   let bounds:ReturnType<typeof reflectionBounds>|undefined
+  type ClipItem={mesh:T.Mesh,base:StationNodeMaterial,clipped:StationNodeMaterial,minY:number}
+  let clipCache:{scene:T.Scene,items:ClipItem[],underwater:T.Object3D[]}|undefined
   const mirror=new T.PerspectiveCamera()
   const opts={format:T.RGBAFormat,type:T.HalfFloatType}
   const track=new T.RenderTarget(1,1,opts)
@@ -25,13 +28,39 @@ export function reflectionView(bank:T.DataTexture, _useRG11B10:boolean){
     draw(renderer:WebGPURenderer, scene:T.Scene, camera:T.PerspectiveCamera,time:number){
       if(waterSSR.value) return
       const visible=bounds??=reflectionBounds(bank)
+      if(!clipCache || clipCache.scene!==scene){
+        const items:ClipItem[]=[]
+        const underwater:T.Object3D[]=[]
+        scene.traverse(o=>{
+          if(o.userData.underwater)underwater.push(o)
+          else if(o instanceof T.Mesh && o.material instanceof StationNodeMaterial){
+            const box=o.geometry.boundingBox
+            const swayPad=o.material.userData.organic?.07:0
+            const minY=(o instanceof T.InstancedMesh || !box)?-Infinity:box.min.y-swayPad
+            // Only meshes that can dip below puddleLevel ever need floor clipping.
+            if(minY<puddleLevel){
+              items.push({mesh:o,base:o.material,clipped:o.material.getClipped(),minY})
+            }
+          }
+        })
+        clipCache={scene,items,underwater}
+      }
+      const hidden:T.Object3D[]=[]
+      for(const o of clipCache.underwater){
+        if(o.visible){o.visible=false;hidden.push(o)}
+      }
       mirror.copy(camera,false)
+      mirror.coordinateSystem=camera.coordinateSystem
+      ;(mirror as unknown as {_reversedDepth:boolean})._reversedDepth=(camera as unknown as {_reversedDepth:boolean})._reversedDepth
       const q=camera.quaternion
       mirror.quaternion.set(-q.x,q.y,-q.z,q.w)
       function reflectPass(level:number,target:T.RenderTarget){
         mirror.position.y=2*level-camera.position.y
         if(!visible(mirror,target,level,time))return
         reflectionFloor.value=level
+        for(const item of clipCache!.items){
+          item.mesh.material=item.minY<level?item.clipped:item.base
+        }
         renderer.setRenderTarget(target)
         renderer.render(scene,mirror)
       }
@@ -40,6 +69,8 @@ export function reflectionView(bank:T.DataTexture, _useRG11B10:boolean){
         reflectPass(puddleLevel,puddle)
       }finally{
         reflectionFloor.value=-1000
+        for(const item of clipCache.items)item.mesh.material=item.base
+        for(const o of hidden)o.visible=true
       }
     }
   }
@@ -48,6 +79,7 @@ export function reflectionView(bank:T.DataTexture, _useRG11B10:boolean){
 export type WaterPassInputs={
   st:any
   point:(u:any)=>any
+  readLinearZ:(u:any)=>any
   contact:(pixel:any,u:any,p:any)=>any
   rtUV:(u:any)=>any
   cameraWorld:any
@@ -68,7 +100,7 @@ export type WaterPassInputs={
 
 export function createShallowsTSL(inp:WaterPassInputs){
   const {
-    st,point,contact,rtUV,cameraWorld,projScale,sunDir,shadowTex,worldToSun,
+    st,point,readLinearZ,contact,rtUV,cameraWorld,projScale,sunDir,shadowTex,worldToSun,
     time,erosion,bank,waves,steps,trackMirror,puddleMirror,stationProbe,dry
   }=inp
   const lod0=float(0)
@@ -76,8 +108,10 @@ export function createShallowsTSL(inp:WaterPassInputs){
   const extinction=vec3(waterExtinction.x,waterExtinction.y,waterExtinction.z)
   const camRot:any=mat3(cameraWorld)
   const camRotInv:any=transpose(camRot)
+  const invProjHalf=vec2(.5).div(projScale)
 
-  const projectView=(v:any)=>v.xy.div(max(v.z.negate(),.001).mul(projScale)).mul(.5).add(.5)
+  const projectView=(v:any)=>v.xy.mul(invProjHalf).div(max(v.z.negate(),.001)).add(.5)
+  const projectSSR=(v:any)=>v.xy.mul(invProjHalf).div(v.z.negate()).add(.5)
 
   const sampleShadow=(worldPos:any)=>{
     const sc=worldToSun.mul(vec4(worldPos,1)).xyz
@@ -87,8 +121,8 @@ export function createShallowsTSL(inp:WaterPassInputs){
   // Trace both water levels against the same pre-water HDR frame. The summer
   // probe fills in off-screen rays and surfaces hidden from the main camera.
   const screenReflection=Fn(([origin,reflected]:[any,any])=>{
-    const fallback=cubeTexture(stationProbe as T.CubeTexture,reflected,float(.95)).rgb.toVar()
-    const out=fallback.toVar()
+    const hitColor=vec3(0).toVar()
+    const hitWeight=float(0).toVar()
     If(reflected.y.greaterThan(0),()=>{
       const dir:any=vec3(camRotInv.mul(reflected))
       const last=float(0).toVar()
@@ -99,9 +133,9 @@ export function createShallowsTSL(inp:WaterPassInputs){
         const t=float(.018).add(j.mul(float(.042).add(j.mul(float(.011).add(j.mul(.00062))))))
         const q=origin.add(dir.mul(t))
         If(q.z.greaterThanEqual(-.05),()=>{Break()})
-        const uv=projectView(q).toVar()
+        const uv=projectSSR(q).toVar()
         If(uv.x.lessThan(0).or(uv.y.lessThan(0)).or(uv.x.greaterThan(1)).or(uv.y.greaterThan(1)),()=>{Break()})
-        const gap=point(uv).z.sub(q.z).toVar()
+        const gap=readLinearZ(uv).negate().sub(q.z).toVar()
         If(inFront.and(gap.greaterThanEqual(0)),()=>{
           // Refine only front-to-back crossings. Reject depth jumps at
           // silhouettes instead of stretching the foreground over the water.
@@ -109,8 +143,8 @@ export function createShallowsTSL(inp:WaterPassInputs){
           Loop(5,()=>{
             const mid=lo.add(hi).mul(.5)
             const samplePos=origin.add(dir.mul(mid))
-            const sampleUV=projectView(samplePos)
-            const dz=point(sampleUV).z.sub(samplePos.z)
+            const sampleUV=projectSSR(samplePos)
+            const dz=readLinearZ(sampleUV).negate().sub(samplePos.z)
             If(dz.greaterThanEqual(0),()=>{
               hi.assign(mid)
               uv.assign(sampleUV)
@@ -123,13 +157,19 @@ export function createShallowsTSL(inp:WaterPassInputs){
           If(gap.lessThan(thickness),()=>{
             const edge:any=min(uv,uv.oneMinus())
             const weight=smoothstep(.003,.054,min(edge.x,edge.y)).mul(smoothstep(thickness.mul(.24),thickness,gap).oneMinus())
-            out.assign(mix(fallback,dry.sample(rtUV(uv)).level(lod0).rgb,weight))
+            hitColor.assign(dry.sample(rtUV(uv)).level(lod0).rgb)
+            hitWeight.assign(weight)
             Break()
           })
         })
         inFront.assign(gap.lessThan(0))
         last.assign(t)
       })
+    })
+    const out=hitColor.toVar()
+    If(hitWeight.lessThan(1),()=>{
+      const fallback=cubeTexture(stationProbe as T.CubeTexture,reflected,float(.95)).rgb
+      out.assign(mix(fallback,hitColor,hitWeight))
     })
     return out
   })
@@ -152,14 +192,41 @@ export function createShallowsTSL(inp:WaterPassInputs){
     const inPuddle=bottom.y.lessThan(level).and(bottom.y.greaterThan(-.014)).and(loc.x.lessThan(4.25)).and(loc.y.lessThan(54))
     const wet=select(flooded,select(inChannel,float(1),float(0)),select(inPuddle,smoothstep(-.018,.026,puddleMargin),float(0))).toVar()
 
-    const outColor=vec4(0).toVar()
-    If(wet.lessThanEqual(0),()=>{
-      outColor.assign(vec4(contact(dry.sample(rtUV(st)).level(lod0).rgb,st,p),max(1,p.z.negate())))
-    }).Else(()=>{
-      const ray:any=normalize(delta)
-      const range=length(eye.sub(hit))
+    // Compute refracted UV before contact AO so every pixel runs contact() once
+    // in a unified, non-divergent path instead of three separate branch copies.
+    const aoUV:any=st.toVar()
+    const aoP:any=p.toVar()
+    const ray:any=vec3(0).toVar()
+    const range=float(0).toVar()
+    const n:any=vec3(0,1,0).toVar()
+    const refracted:any=vec3(0,-1,0).toVar()
+    const wetPoint:any=bottom.toVar()
+    If(wet.greaterThan(0),()=>{
+      ray.assign(normalize(delta))
+      range.assign(length(eye.sub(hit)))
       const slope=waterSlope(xz,flooded).mul(smoothstep(6,25,range).mul(.83).oneMinus())
-      const n:any=normalize(vec3(slope.x,1,slope.y))
+      n.assign(normalize(vec3(slope.x,1,slope.y)))
+      If(flooded,()=>{
+        // A continuous reference plane avoids splitting a rail into two images
+        // at its depth discontinuity. Reject lookups crossing the waterline.
+        refracted.assign(refract(ray,n,.751))
+        const path=float(.69).div(max(refracted.y.negate(),.3))
+        const bent=mix(st,projectView(vec3(camRotInv.mul(hit.add(refracted.mul(path)).sub(eye)))),.24).add(slope.mul(.116))
+        const candidate:any=point(bent)
+        const candWorld:any=eye.add(vec3(camRot.mul(candidate)))
+        const inside=min(bent.x,bent.y).greaterThan(.001).and(max(bent.x,bent.y).lessThan(.999))
+        If(inside.and(candWorld.y.lessThan(level)).and(abs(candWorld.x).lessThanEqual(8.36)),()=>{
+          aoUV.assign(bent)
+          aoP.assign(candidate)
+          wetPoint.assign(candWorld)
+        })
+      })
+    })
+
+    const baseColor:any=contact(dry.sample(rtUV(aoUV)).level(lod0).rgb,aoUV,aoP).toVar()
+    const outColor=vec4(baseColor,max(1,p.z.negate())).toVar()
+
+    If(wet.greaterThan(0),()=>{
       const reflected:any=reflect(ray,n)
       const reflection=vec3(0).toVar()
       If(waterSSR,()=>{
@@ -174,25 +241,13 @@ export function createShallowsTSL(inp:WaterPassInputs){
       const sun=sampleShadow(hit.add(vec3(0,.019,0)))
       const water=vec3(0).toVar()
       If(flooded,()=>{
-        // A continuous reference plane avoids splitting a rail into two images
-        // at its depth discontinuity. Reject lookups crossing the waterline.
-        const refracted:any=refract(ray,n,.751)
-        const path=float(.69).div(max(refracted.y.negate(),.3))
-        const bent=mix(st,projectView(vec3(camRotInv.mul(hit.add(refracted.mul(path)).sub(eye)))),.24).add(slope.mul(.116)).toVar()
-        const candidate:any=point(bent).toVar()
-        const wetPoint:any=eye.add(vec3(camRot.mul(candidate))).toVar()
-        const inside=min(bent.x,bent.y).greaterThan(.001).and(max(bent.x,bent.y).lessThan(.999))
-        If(inside.not().or(wetPoint.y.greaterThanEqual(level)).or(abs(wetPoint.x).greaterThan(8.36)),()=>{
-          bent.assign(st)
-          candidate.assign(p)
-          wetPoint.assign(bottom)
-        })
-        const bed=contact(dry.sample(rtUV(bent)).level(lod0).rgb,bent,candidate).toVar()
+        // Caustic light modulates the albedo so even the bright filaments carry
+        // the colour of rusty iron, wood or leaves instead of bleaching them.
         const depth=clamp(level.sub(wetPoint.y),0,2)
         const ct=caustic(wetPoint.xz.add(sunDir.xz.mul(depth).mul(.72)))
         const lit=sampleShadow(wetPoint.add(vec3(0,.045,0)))
         const shimmer=min(2.6,ct.mul(1.43)).mul(lit).mul(smoothstep(0,.34,depth))
-        bed.mulAssign(float(.93).add(shimmer))
+        const bed=baseColor.mul(float(.93).add(shimmer))
         const trans=exp(extinction.negate().mul(depth).div(max(refracted.y.negate(),.3)))
         const tint=texture(erosion,xz.mul(.123)).level(lod0).r
         const scatter=mix(vec3(.009,.153,.205),vec3(.016,.47,.54),sun)
@@ -202,9 +257,8 @@ export function createShallowsTSL(inp:WaterPassInputs){
         water.assign(mix(transmitted,reflection.mul(vec3(.88,.99,1.04)),amount))
       }).Else(()=>{
         // Shallow runoff has essentially no optical path through coloured water.
-        const slab=contact(dry.sample(rtUV(st)).level(lod0).rgb,st,p)
-        const film=mix(slab.mul(vec3(.53,.59,.61)),reflection,min(.96,float(.25).add(fresnel.mul(.95))))
-        water.assign(mix(slab,film,wet))
+        const film=mix(baseColor.mul(vec3(.53,.59,.61)),reflection,min(.96,float(.25).add(fresnel.mul(.95))))
+        water.assign(mix(baseColor,film,wet))
       })
       const spec=max(dot(reflected,sunDir),0)
       water.addAssign(vec3(1,.99,.91).mul(sun).mul(wet).mul(pow(spec,1860).mul(17).add(pow(spec,140).mul(.67))))

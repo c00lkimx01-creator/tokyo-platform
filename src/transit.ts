@@ -1,5 +1,5 @@
 import { MathUtils, Vector4 } from 'three'
-import { uniform } from 'three/tsl'
+import { renderGroup, uniform } from 'three/tsl'
 import { nose, trainSpeed } from './daylight'
 
 // One crossing per playthrough. The clock for the train can stop while the
@@ -27,7 +27,7 @@ export const transit={
   },
   // Uniform shared by the station, sky, particles and lens.
   // x: seconds from crossing, y: loss of daylight, z: disk size, w: crossing Z.
-  field:uniform(new Vector4(-1,0,0,0)),
+  field:uniform(new Vector4(-1,0,0,0)).setGroup(renderGroup),
   velocity:uniform(trainSpeed),
   restart(){
     this.future=false

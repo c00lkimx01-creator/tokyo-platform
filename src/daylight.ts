@@ -1,5 +1,5 @@
 import * as T from 'three'
-import { asin, atan, clamp, float, smoothstep, texture, uniform, vec2 } from 'three/tsl'
+import { asin, atan, clamp, float, renderGroup, smoothstep, texture, uniform, vec2 } from 'three/tsl'
 
 export const sunDir = new T.Vector3(.55,.245,-.8).normalize()
 export const solarPower = new T.Color(15.8,9.18,4.77)
@@ -12,7 +12,7 @@ export const origin = new T.Vector3(-7.75,-.75,-55.75)
 export const pitch = .5
 export const trainLength = 240
 export const trainSpeed = 14.85
-export const nose = uniform(-180)
+export const nose = uniform(-180).setGroup(renderGroup)
 
 // Align the solar disc with the key light, preserving the panorama's horizon.
 export const skyGLSL=/*glsl*/`

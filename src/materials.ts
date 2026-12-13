@@ -1,11 +1,11 @@
 import * as T from 'three'
-import { MeshStandardNodeMaterial, PhysicalLightingModel } from 'three/webgpu'
+import { EnvironmentNode, MeshStandardNodeMaterial, PhysicalLightingModel } from 'three/webgpu'
 import {
-  Discard, Fn, If, abs, cameraViewMatrix, clamp, diffuseColor, dot, exp, float, floor,
-  fract, fwidth, mat3, materialEmissive, materialMetalness, materialRoughness, max,
-  min, mix, mod, normalView, normalWorld, normalWorldGeometry, normalize,
-  positionViewDirection, positionWorld, select, sign, sin, smoothstep, step, texture,
-  texture3D, uv, vec2, vec3
+  Discard, Fn, If, abs, cameraViewMatrix, cameraWorldMatrix, clamp, diffuseColor, dot,
+  exp, float, floor, fract, fwidth, mat3, materialEmissive, materialEnvIntensity,
+  materialMetalness, materialReference, materialRoughness, max, min, mix, mod, normalView, normalWorld,
+  normalWorldGeometry, normalize, pmremTexture, positionViewDirection, positionWorld,
+  pow4, roughness, select, sign, sin, smoothstep, step, texture, texture3D, uv, vec2, vec3, vec4
 } from 'three/tsl'
 import { cells, origin, pitch, trainLength, nose, sunDir, summerSun } from './daylight'
 import { reflectionFloor } from './waterline'
@@ -28,20 +28,42 @@ export async function loadProbes(future=false) {
   return light
 }
 
+// Skip PMREM irradiance sampling because StationLightingModel replaces
+// iblIrradiance with the 3D station probe field on every surface.
+class RadianceOnlyEnvironmentNode extends EnvironmentNode {
+  setup(builder:any):any{
+    const envTex=builder.scene?.environment
+    if(!envTex)return null
+    const refDir:any=positionViewDirection.negate().reflect(normalView)
+    const mixed:any=mix(refDir,normalView,pow4(roughness)).normalize()
+    const worldDir=mixed.transformDirection(cameraWorldMatrix)
+    const radiance=pmremTexture(envTex,worldDir,roughness).mul(materialEnvIntensity)
+    builder.context.radiance.addAssign(radiance)
+    return null
+  }
+}
+
+const lod0=float(0)
+const matRef=(name:string,type:string):any=>materialReference(name,type)
+
 function stationLightTSL(field:T.Data3DTexture, p:any, n:any){
-  const gridMin=vec3(origin.x,origin.y,origin.z)
-  const gridSize=vec3(cells.x,cells.y,cells.z)
-  const q=p.add(n.mul(.185)).sub(gridMin).div(pitch)
-  const uv3=clamp(q,vec3(0),gridSize.sub(1)).add(.5).div(gridSize)
-  const sampleLobe=(face:any)=>texture3D(field,vec3(face.add(uv3.x).div(6),uv3.y,uv3.z)).rgb
-  const x=sampleLobe(select(n.x.greaterThanEqual(0),float(0),float(1)))
-  const y=sampleLobe(select(n.y.greaterThanEqual(0),float(2),float(3)))
-  const z=sampleLobe(select(n.z.greaterThanEqual(0),float(4),float(5)))
-  const radiance=x.mul(n.x).mul(n.x).add(y.mul(n.y).mul(n.y)).add(z.mul(n.z).mul(n.z))
   const outdoors=smoothstep(6.4,8,abs(p.x)).add(smoothstep(51,56,abs(p.z)))
-    .add(smoothstep(3.9,5,p.y)).add(smoothstep(.3,1.8,p.y.negate()))
+    .add(smoothstep(3.9,5,p.y)).add(smoothstep(.3,1.8,p.y.negate())).toVar()
   const exterior=mix(vec3(.125,.098,.082),vec3(.48,.57,.73),n.y.mul(.5).add(.5))
-  return mix(radiance,exterior,min(outdoors,1)).mul(Math.PI)
+  const out=exterior.toVar()
+  If(outdoors.lessThan(1),()=>{
+    const gridMin=vec3(origin.x,origin.y,origin.z)
+    const gridSize=vec3(cells.x,cells.y,cells.z)
+    const q=p.add(n.mul(.185)).sub(gridMin).div(pitch)
+    const uv3=clamp(q,vec3(0),gridSize.sub(1)).add(.5).div(gridSize)
+    const sampleLobe=(face:any)=>texture3D(field,vec3(face.add(uv3.x).div(6),uv3.y,uv3.z)).level(lod0).rgb
+    const x=sampleLobe(select(n.x.greaterThanEqual(0),float(0),float(1)))
+    const y=sampleLobe(select(n.y.greaterThanEqual(0),float(2),float(3)))
+    const z=sampleLobe(select(n.z.greaterThanEqual(0),float(4),float(5)))
+    const radiance=x.mul(n.x).mul(n.x).add(y.mul(n.y).mul(n.y)).add(z.mul(n.z).mul(n.z))
+    out.assign(mix(radiance,exterior,outdoors))
+  })
+  return out.mul(Math.PI)
 }
 
 const eclipseElectricalTSL=Fn(([atStation]:[any])=>{
@@ -77,20 +99,23 @@ type StationMaterialOptions={
   baseAOIntensity:number
   sourceMap:T.Texture|null
   hasEmissive:boolean
+  clipFloor?:boolean
 }
 
 class StationLightingModel extends PhysicalLightingModel {
   private opts:StationMaterialOptions
+  private sampledMap:any
   private leafOpt:{opticalDepth:any,transmission:any}|null=null
 
-  constructor(opts:StationMaterialOptions){
+  constructor(opts:StationMaterialOptions, sampledMap:any=null){
     super()
     this.opts=opts
+    this.sampledMap=sampledMap
   }
 
   start(builder:any){
     const {finish,sourceMap}=this.opts
-    const sampled=sourceMap?texture(sourceMap,uv()):null
+    const sampled=this.sampledMap??(sourceMap?texture(sourceMap,uv()):null)
     const thickness=leafThicknessTSL(finish,sampled)
     this.leafOpt=thickness?leafOpticalTSL(diffuseColor.rgb,thickness):null
     super.start(builder)
@@ -163,18 +188,22 @@ class StationLightingModel extends PhysicalLightingModel {
   }
 }
 
-class StationNodeMaterial extends MeshStandardNodeMaterial {
+export class StationNodeMaterial extends MeshStandardNodeMaterial {
+  private source:T.MeshStandardMaterial
   private opts:StationMaterialOptions
   private cacheKey:string
+  private clipped:StationNodeMaterial|null=null
+  private sampledMap:any=null
   private pavingSlope:any=null
   private agedRelief:any=null
 
   constructor(source:T.MeshStandardMaterial, opts:StationMaterialOptions){
     super()
+    this.source=source
     this.opts=opts
     this.cacheKey=[
       opts.moving,!!opts.weather,opts.organic,!!source.userData.sway,!!source.userData.swim,
-      opts.aged,opts.finish,opts.packedRoughness,opts.packedAO,opts.hasEmissive
+      opts.aged,opts.finish,opts.packedRoughness,opts.packedAO,opts.hasEmissive,!!opts.clipFloor
     ].join('-')
     this.color.copy(source.color)
     this.roughness=source.roughness
@@ -202,7 +231,7 @@ class StationNodeMaterial extends MeshStandardNodeMaterial {
     this.userData={...source.userData}
 
     if(opts.packedAO && source.map){
-      this.aoNode=mix(float(1),texture(source.map,uv()).a,opts.baseAOIntensity)
+      this.aoNode=mix(float(1),diffuseColor.a,matRef('aoMapIntensity','float'))
     }
     if(!opts.weather && opts.hasEmissive){
       this.emissiveNode=materialEmissive.mul(eclipseElectricalTSL(positionWorld))
@@ -221,24 +250,51 @@ class StationNodeMaterial extends MeshStandardNodeMaterial {
     }
   }
 
+  getClipped(){
+    return this.clipped??=new StationNodeMaterial(this.source,{...this.opts,clipFloor:true})
+  }
+
   customProgramCacheKey(){
     return super.customProgramCacheKey()+'|'+this.cacheKey
   }
 
+  setupObserver(builder:any){
+    const observer=super.setupObserver(builder)
+    // Dynamic uniforms (breeze, nose, transit.field) live in renderGroup, so
+    // static meshes only need shared-group refreshes instead of full per-object updates.
+    observer.hasNode=false
+    return observer
+  }
+
+  setupEnvironment(builder:any){
+    return builder.scene?.environment ? new RadianceOnlyEnvironmentNode() : null
+  }
+
   setupLightingModel(){
-    return new StationLightingModel(this.opts)
+    return new StationLightingModel(this.opts,this.sampledMap)
   }
 
   setupDiffuseColor(builder:any){
-    if(this.opts.weather){
+    if(this.opts.clipFloor){
       If(positionWorld.y.lessThan(reflectionFloor),()=>{Discard()})
     }
+    this.sampledMap=null
+    const prevColor=this.colorNode
+    const reuseMap=!!this.opts.sourceMap && (
+      this.opts.packedAO || this.opts.packedRoughness ||
+      this.opts.finish==='groundcover' || this.opts.finish==='crown'
+    )
+    if(reuseMap){
+      this.sampledMap=matRef('map','texture').toVar()
+      this.colorNode=vec4(matRef('color','color').mul(this.sampledMap.rgb),this.sampledMap.a)
+    }
     super.setupDiffuseColor(builder)
+    this.colorNode=prevColor
   }
 
   setupVariants(builder:any){
-    const {finish,floor:isFloor,aged,moving,weather,organic,abrasions,aggregate,packedRoughness,baseRoughness,sourceMap}=this.opts
-    const roughVar=(finish==='paint'?uv().x:packedRoughness&&sourceMap?float(baseRoughness).mul(texture(sourceMap,uv()).a):materialRoughness).toVar()
+    const {finish,floor:isFloor,aged,moving,weather,organic,abrasions,aggregate,packedRoughness}=this.opts
+    const roughVar=(finish==='paint'?uv().x:packedRoughness&&this.sampledMap?matRef('roughness','float').mul(this.sampledMap.a):materialRoughness).toVar()
     const metalVar=(finish==='paint'?uv().y:materialMetalness).toVar()
     this.pavingSlope=null
     this.agedRelief=null

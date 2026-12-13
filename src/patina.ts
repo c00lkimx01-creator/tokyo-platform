@@ -1,7 +1,7 @@
 import * as T from 'three'
 import {
   If, abs, clamp, cos, cross, dFdx, dFdy, dot, float, fract, max, min, mix,
-  normalWorldGeometry, normalize, positionLocal, positionView, pow, select, sign, sin,
+  normalWorldGeometry, normalize, positionLocal, positionView, pow, renderGroup, select, sign, sin,
   smoothstep, step, texture, uniform, uv, vec2, vec3
 } from 'three/tsl'
 import { random } from './parts'
@@ -63,7 +63,7 @@ async function decayMap(){
   return tex
 }
 
-export const breeze=uniform(0)
+export const breeze=uniform(0).setGroup(renderGroup)
 // Generate the procedural fields while the compressed surfaces are in flight.
 export async function ageMaps(surfaces:Promise<void>){
   const [erosion,bank,waves]=await Promise.all([decayMap(),bankTexture(),waveTexture(),surfaces])
@@ -88,9 +88,6 @@ export function agedSurfaceTSL(
   const direction=abs(normalWorldGeometry).toVar()
   const sideQ=select(direction.x.greaterThan(.7),vec2(atStation.z,atStation.y.negate()),vec2(atStation.x,atStation.y.negate()))
   const q=select(direction.y.greaterThan(.68),atStation.xz,sideQ).toVar()
-  const elevation=abs(atStation.y)
-  const horizontal=step(.68,direction.y)
-  const atGround=smoothstep(.05,.89,elevation).oneMinus()
   const stain=texture(weather.erosion,q.mul(.143)).r.toVar()
   const detail=texture(weather.erosion,q.mul(.851)).rgb.toVar()
   const runs=texture(weather.erosion,q.mul(vec2(2.64,.149))).r.toVar()
@@ -100,14 +97,39 @@ export function agedSurfaceTSL(
   const mossColor=mix(mossBase,velvet,.43).toVar()
   const shadeMap=stain.mul(.58).add(detail.r.mul(.35)).add(runs.mul(.26)).add(detail.b.mul(.076)).add(.052).add(grainWear.mul(.63)).toVar()
   const seam=texture(weather.erosion,q.mul(.151)).g.toVar()
-  const rust=texture(weather.oxide,q.mul(vec2(.445,.42))).rgb.toVar()
-  const worn=smoothstep(.47,.99,shadeMap)
   const original=diffuseRGB.toVar()
   const solid=smoothstep(.08,.52,metalnessVar).toVar()
+  const paintLoss=smoothstep(.77,1.08,shadeMap.add(solid.mul(.078))).toVar()
+  if(walkway){
+    // Walkway completely overwrites patina, metalness and roughness below,
+    // so skip oxide fetch, faded pow, scaleColor, matGrowth and track checks.
+    const edge=abs(atStation.x)
+    const banks=smoothstep(.21,1.23,min(edge,abs(edge.sub(3.86)))).oneMinus()
+    const margin=waterMarginTSL(weather.bank,q).toVar()
+    const rim=smoothstep(.015,.35,abs(margin)).oneMinus()
+    const soil=stain.mul(.57).add(detail.r.mul(.46)).add(grainWear.mul(.69)).add(banks.mul(.29)).add(rim.mul(.31))
+    const growth=smoothstep(.623,.851,soil)
+    const duff=texture(weather.litter,q.mul(.364)).rgb
+    const ground=mix(mossColor,duff,smoothstep(.7,.95,stain).mul(.47))
+    const pool=smoothstep(-.022,.091,margin)
+    const patina=mix(original.mul(1.27).mul(float(.57).add(detail.r)),ground,growth.mul(float(1).sub(pool.mul(.81))))
+      .mul(float(1).sub(seam.mul(.81))).toVar()
+    const baseRelief=grainWear.mul(.002).add(detail.r.mul(.0014)).add(paintLoss.mul(.00085)).sub(seam.mul(.002))
+    const relief=baseRelief.add(growth.mul(.006)).add(dot(patina,vec3(.3,.62,.08)).mul(.006)).sub(seam.mul(.009))
+      .mul(float(1).sub(pool.mul(.7)))
+    metalnessVar.mulAssign(float(.24).mul(paintLoss.oneMinus()))
+    roughnessVar.assign(.9)
+    diffuseRGB.assign(patina)
+    return relief
+  }
+  const elevation=abs(atStation.y)
+  const horizontal=step(.68,direction.y)
+  const atGround=smoothstep(.05,.89,elevation).oneMinus()
+  const rust=texture(weather.oxide,q.mul(vec2(.445,.42))).rgb.toVar()
+  const worn=smoothstep(.47,.99,shadeMap)
   const fadedBase=mix(original,vec3(dot(original,vec3(.26,.6,.14))),.43)
   const faded=pow(max(fadedBase,vec3(.001)),vec3(.84)).mul(vec3(.89,.93,.887)).toVar()
   const corrosion=clamp(float(.07).add(solid.mul(.84)).add(step(2.8,atStation.y).mul(.26)),0,.89).toVar()
-  const paintLoss=smoothstep(.77,1.08,shadeMap.add(solid.mul(.078))).toVar()
   if(namePlate){
     paintLoss.mulAssign(.47)
     corrosion.assign(.3)
@@ -126,36 +148,23 @@ export function agedSurfaceTSL(
   const trackWeight=smoothstep(.002,.03,bankDistance)
   If(trackWeight.greaterThan(0).and(atStation.y.lessThan(-1.07)),()=>{
     const gauge=abs(xTrack.sub(5.99))
-    const algae=smoothstep(.54,.87,detail.r.mul(.66).add(stain.mul(.41)).add(grainWear.mul(.22)))
     const isRail=abs(gauge.sub(.5675)).lessThan(.083).and(atStation.y.greaterThan(-1.27))
-    const steel=mix(vec3(.17,.062,.019),vec3(.51,.24,.078),detail.r.mul(.66).add(detail.b.mul(.24)))
-    const railTrack=mix(steel,rust,.48).mul(float(.74).add(grainWear).add(stain.mul(.24)))
-    const tie=step(abs(fract(atStation.z.div(.625)).sub(.5)),.199).mul(step(gauge,1.045))
-    const stone=original.mul(vec3(1.47,1.34,1.14))
-    const timber=mix(original.mul(vec3(1.37,1.01,.76)),rust,.18).mul(float(.58).add(runs.mul(.66)).add(detail.b.mul(.16)))
-    const bedTrack=mix(mix(stone,timber,tie),mossColor.mul(vec3(.84,1.17,.71)),algae.mul(.72))
-    patina.assign(mix(patina,select(isRail,railTrack,bedTrack),trackWeight))
+    const track=vec3(0).toVar()
+    If(isRail,()=>{
+      const steel=mix(vec3(.17,.062,.019),vec3(.51,.24,.078),detail.r.mul(.66).add(detail.b.mul(.24)))
+      track.assign(mix(steel,rust,.48).mul(float(.74).add(grainWear).add(stain.mul(.24))))
+    }).Else(()=>{
+      const algae=smoothstep(.54,.87,detail.r.mul(.66).add(stain.mul(.41)).add(grainWear.mul(.22)))
+      const tie=step(abs(fract(atStation.z.div(.625)).sub(.5)),.199).mul(step(gauge,1.045))
+      const stone=original.mul(vec3(1.47,1.34,1.14))
+      const timber=mix(original.mul(vec3(1.37,1.01,.76)),rust,.18).mul(float(.58).add(runs.mul(.66)).add(detail.b.mul(.16)))
+      track.assign(mix(mix(stone,timber,tie),mossColor.mul(vec3(.84,1.17,.71)),algae.mul(.72)))
+    })
+    patina.assign(mix(patina,track,trackWeight))
   })
-  const relief=grainWear.mul(.002).add(detail.r.mul(.0014)).add(paintLoss.mul(.00085)).sub(seam.mul(.002)).toVar()
+  const relief=grainWear.mul(.002).add(detail.r.mul(.0014)).add(paintLoss.mul(.00085)).sub(seam.mul(.002))
   metalnessVar.mulAssign(float(.24).mul(paintLoss.oneMinus()))
   roughnessVar.assign(clamp(float(.66).add(detail.r.mul(.27)).sub(solid.mul(.14)),.47,1))
-  if(walkway){
-    // Moss spreads from the waterline and the bases of the pillars.
-    const edge=abs(atStation.x)
-    const banks=smoothstep(.21,1.23,min(edge,abs(edge.sub(3.86)))).oneMinus()
-    const margin=waterMarginTSL(weather.bank,q).toVar()
-    const rim=smoothstep(.015,.35,abs(margin)).oneMinus()
-    const soil=stain.mul(.57).add(detail.r.mul(.46)).add(grainWear.mul(.69)).add(banks.mul(.29)).add(rim.mul(.31))
-    const growth=smoothstep(.623,.851,soil)
-    const duff=texture(weather.litter,q.mul(.364)).rgb
-    const ground=mix(mossColor,duff,smoothstep(.7,.95,stain).mul(.47))
-    const pool=smoothstep(-.022,.091,margin)
-    patina.assign(mix(original.mul(1.27).mul(float(.57).add(detail.r)),ground,growth.mul(float(1).sub(pool.mul(.81)))))
-    patina.mulAssign(float(1).sub(seam.mul(.81)))
-    roughnessVar.assign(.9)
-    relief.addAssign(growth.mul(.006).add(dot(patina,vec3(.3,.62,.08)).mul(.006)).sub(seam.mul(.009)))
-    relief.mulAssign(float(1).sub(pool.mul(.7)))
-  }
   diffuseRGB.assign(patina)
   return relief
 }
